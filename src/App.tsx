@@ -1,5 +1,17 @@
 import React, { useState, useEffect, useRef } from 'react';
 import jsPDF from 'jspdf';
+import {
+  isCreditCardAccount,
+  isLoanAccount,
+  getCreditCardMetrics,
+  getLoanMetrics,
+  validateCreditCardCreation,
+  validateLoanCreation,
+  calculateCreditCardMovement,
+  calculateLoanMovement,
+  calculateFinancialSummary,
+  runFinancialDomainTests
+} from './utils/financialDomain';
 import { 
   TrendingUp, 
   TrendingDown, 
@@ -642,11 +654,16 @@ export default function App() {
   const [showAddAccountTxModal, setShowAddAccountTxModal] = useState(false);
   const [newAccountName, setNewAccountName] = useState('');
   const [newAccountType, setNewAccountType] = useState<'credito' | 'deuda'>('credito');
-  const [newAccountSubtipo, setNewAccountSubtipo] = useState<'disponible' | 'ahorros' | 'deudas'>('disponible');
+  const [newAccountSubtipo, setNewAccountSubtipo] = useState<'disponible' | 'ahorros' | 'deudas' | 'tarjeta_credito'>('disponible');
+  const [newAccountCreditLimit, setNewAccountCreditLimit] = useState('');
+  const [newAccountInitialDebt, setNewAccountInitialDebt] = useState('');
+  const [newAccountOriginalDebt, setNewAccountOriginalDebt] = useState('');
+  const [newAccountPaidAmount, setNewAccountPaidAmount] = useState('');
   const [newAccountColor, setNewAccountColor] = useState<string>('emerald');
   const [newAccountIcon, setNewAccountIcon] = useState<string>('wallet');
   const [newAccountBalance, setNewAccountBalance] = useState('');
   const [newAccountDebtStartDate, setNewAccountDebtStartDate] = useState(new Date().toISOString().split('T')[0]);
+  const [newAccountDebtDueDate, setNewAccountDebtDueDate] = useState('');
   const [newAccountLoading, setNewAccountLoading] = useState(false);
   const [newAccountAlias, setNewAccountAlias] = useState('');
 
@@ -771,13 +788,7 @@ export default function App() {
   const [newTxAttachmentsList, setNewTxAttachmentsList] = useState<TransactionAttachment[]>([]);
 
   // Plantillas de accesos r√°pidos (Favoritos)
-  const [quickFavorites, setQuickFavorites] = useState<{ id: string; title: string; emoji: string; amount: number; category: string; type: 'income' | 'expense'; tags?: string[]; locationName?: string }[]>([
-    { id: 'fav-1', title: 'Gasolina', emoji: '‚õΩ', amount: 50000, category: 'üöó Transporte', type: 'expense', tags: ['#Veh√≠culo'] },
-    { id: 'fav-2', title: 'Almuerzo', emoji: 'üçî', amount: 25000, category: 'üçî Alimentaci√≥n', type: 'expense', tags: ['#Trabajo'] },
-    { id: 'fav-3', title: 'Mercado', emoji: 'üõí', amount: 250000, category: 'üõí Supermercado', type: 'expense', tags: ['#Hogar'] },
-    { id: 'fav-4', title: 'Taxi / App', emoji: 'üöñ', amount: 15000, category: 'üöó Transporte', type: 'expense', tags: ['#Transporte'] },
-    { id: 'fav-5', title: 'Salario', emoji: 'üíº', amount: 2500000, category: 'üíº Sueldo', type: 'income', tags: ['#N√≥mina'] }
-  ]);
+  const [quickFavorites, setQuickFavorites] = useState<{ id: string; title: string; emoji: string; amount: number; category: string; type: 'income' | 'expense'; tags?: string[]; locationName?: string }[]>([]);
 
   const [accounts, setAccounts] = useState<any[]>([]);
   const [loginLogoError, setLoginLogoError] = useState(false);
@@ -789,6 +800,12 @@ export default function App() {
   // Estados para Tutorial / Gu√≠a de Inicio (Onboarding Interactivo)
   const [isOnboardingModalOpen, setIsOnboardingModalOpen] = useState(false);
   const [onboardingStep, setOnboardingStep] = useState(0);
+
+  // Ejecutar verificaci√≥n de reglas del dominio financiero
+  useEffect(() => {
+    const testResult = runFinancialDomainTests();
+    console.log('Contabilidapp Financial Domain Verification:', testResult.passed ? 'ALL PASSED' : 'SOME FAILED', testResult.results);
+  }, []);
 
   // Auto-lanzar el tutorial si es la primera vez que el usuario ingresa
   useEffect(() => {
@@ -1980,7 +1997,7 @@ export default function App() {
             currentSaved: Number(data?.currentSaved || 0),
             emoji: data?.emoji || 'üéØ',
             priority: (data?.priority as 'alta' | 'media' | 'baja') || 'media',
-            autoContributionAmount: Number(data?.autoContributionAmount ?? 100000),
+            autoContributionAmount: Number(data?.autoContributionAmount || 0),
             autoContributionFrequency: (data?.autoContributionFrequency as 'semanal' | 'quincenal' | 'mensual') || 'quincenal',
             autoContributionEnabled: data?.autoContributionEnabled !== false,
             history: Array.isArray(data?.history) ? data.history : [],
@@ -2033,7 +2050,7 @@ export default function App() {
             dueDate: data?.dueDate || '',
             type: data?.type || 'card',
             interestRate: Number(data?.interestRate !== undefined ? data.interestRate : (data?.type === 'card' ? 28 : 16)),
-            interestPaidYear: Number(data?.interestPaidYear !== undefined ? data.interestPaidYear : (data?.type === 'card' ? 850000 : 400000)),
+            interestPaidYear: Number(data?.interestPaidYear !== undefined ? data.interestPaidYear : 0),
             fechaCreacion: data?.fechaCreacion,
             fechaInicio: data?.fechaInicio || ''
           };
@@ -2075,16 +2092,21 @@ export default function App() {
               console.error(`Error decrypting cuenta ${doc.id}:`, decErr);
             }
           }
+          const isCC = data?.isCreditCard === true || data?.subtipo === 'tarjeta_credito' || (data?.subtipo === 'deudas' && (data?.icono === 'credit-card' || (data?.nombre || '').toLowerCase().includes('tarjeta')));
+
           return {
             id: doc.id,
             nombre: data?.nombre || 'Cuenta sin nombre',
             tipo: data?.tipo || 'credito',
             saldo: Number(data?.saldo || 0),
+            creditLimit: data?.creditLimit !== undefined ? Number(data?.creditLimit) : undefined,
+            initialDebt: data?.initialDebt !== undefined ? Number(data?.initialDebt) : undefined,
+            isCreditCard: isCC,
             fechaCreacion: data?.fechaCreacion,
             color: data?.color || 'emerald',
-            icono: data?.icono || 'wallet',
+            icono: data?.icono || (isCC ? 'credit-card' : 'wallet'),
             alias: data?.alias || '',
-            subtipo: data?.subtipo || (data?.tipo === 'deuda' ? 'deudas' : ((data?.nombre || '').toLowerCase().includes('ahorro') ? 'ahorros' : 'disponible'))
+            subtipo: data?.subtipo || (isCC ? 'tarjeta_credito' : (data?.tipo === 'deuda' ? 'deudas' : ((data?.nombre || '').toLowerCase().includes('ahorro') ? 'ahorros' : 'disponible')))
           };
         });
         const items = await Promise.all(promises);
@@ -2422,6 +2444,8 @@ export default function App() {
         setUserProfileCurrency(data?.currency || 'COP');
         setUserProfileLanguage(data?.language || 'es');
         setUserProfileTheme(data?.theme || 'dark');
+        if (data?.colorTheme) setColorTheme(data.colorTheme);
+        if (data?.advancedNotifications) setAdvancedNotifications(data.advancedNotifications);
         if (Array.isArray(data?.archivedSystemCategories)) {
           setArchivedSystemCategories(data.archivedSystemCategories);
         }
@@ -2740,7 +2764,7 @@ export default function App() {
 
     try {
       setOcrLoading(true);
-      const nuevoSaldo = targetAccount.saldo - ocrResult.value;
+      const nuevoSaldo = calculateUpdatedAccountBalance(targetAccount.saldo, ocrResult.value, 'egreso', targetAccount.tipo);
 
       // 1. Agregar movimiento contable en Firestore
       await addDoc(collection(db, 'usuarios', currentUser.uid, 'movimientos'), {
@@ -3089,6 +3113,91 @@ export default function App() {
       return dateStr;
     } catch {
       return dateStr;
+    }
+  };
+
+  // Helper central para calcular el nuevo saldo de una cuenta (deuda vs activo)
+  const calculateUpdatedAccountBalance = (
+    currentSaldo: number,
+    monto: number,
+    tipoMovimiento: 'ingreso' | 'income' | 'egreso' | 'expense' | 'pago_deuda',
+    accountType?: string
+  ): number => {
+    const isIncome = tipoMovimiento === 'ingreso' || tipoMovimiento === 'income';
+    const isDebt = accountType === 'deuda';
+
+    if (isDebt) {
+      if (currentSaldo < 0) {
+        // Deuda con saldo negativo (ej: -7.000.000)
+        // - Ingreso / Abono (+510.000): -7.000.000 + 510.000 = -6.490.000 (reduce la deuda)
+        // - Egreso / Cargo (-510.000): -7.000.000 - 510.000 = -7.510.000 (aumenta la deuda)
+        return isIncome ? currentSaldo + monto : currentSaldo - monto;
+      } else {
+        // Deuda con saldo positivo (ej: 7.000.000)
+        // - Ingreso / Abono (+510.000): 7.000.000 - 510.000 = 6.490.000 (reduce la deuda, clamped a 0)
+        // - Egreso / Cargo (+510.000): 7.000.000 + 510.000 = 7.510.000 (aumenta la deuda)
+        const newSaldo = isIncome ? currentSaldo - monto : currentSaldo + monto;
+        return isIncome ? Math.max(0, newSaldo) : newSaldo;
+      }
+    } else {
+      // Cuenta normal de activo (banco, efectivo, ahorros)
+      return isIncome ? currentSaldo + monto : currentSaldo - monto;
+    }
+  };
+
+  // Recalcular el saldo de una cuenta a partir de sus movimientos
+  const handleRecalculateAccountBalance = async (accId: string) => {
+    if (!currentUser) return;
+    try {
+      const acc = accounts.find(a => a.id === accId);
+      if (!acc) return;
+
+      const txsRef = collection(db, 'usuarios', currentUser.uid, 'movimientos');
+      const q1 = query(txsRef, where('accountId', '==', accId));
+      const q1Snap = await getDocsFromServer(q1);
+
+      const q2 = query(txsRef, where('cuentaId', '==', accId));
+      const q2Snap = await getDocsFromServer(q2);
+
+      const mapDocs = new Map<string, any>();
+      q1Snap.docs.forEach(d => mapDocs.set(d.id, { id: d.id, ...d.data() }));
+      q2Snap.docs.forEach(d => mapDocs.set(d.id, { id: d.id, ...d.data() }));
+
+      const allTxs = Array.from(mapDocs.values())
+        .filter((t: any) => t.reconciliationStatus !== 'anulado')
+        .sort((a: any, b: any) => new Date(a.fechaCreacion || a.fecha || 0).getTime() - new Date(b.fechaCreacion || b.fecha || 0).getTime());
+
+      if (allTxs.length === 0) {
+        toast('No hay movimientos registrados para esta cuenta.', { icon: '‚ÑπÔ∏è' });
+        return;
+      }
+
+      const isDebt = acc.tipo === 'deuda';
+      let computedSaldo = 0;
+
+      allTxs.forEach((t: any, idx: number) => {
+        const monto = t.monto !== undefined ? t.monto : (t.amount || 0);
+        const tipo = t.tipo !== undefined ? t.tipo : (t.type || 'egreso');
+        const isInc = tipo === 'ingreso' || tipo === 'income';
+
+        if (idx === 0) {
+          if (isDebt) {
+            computedSaldo = monto;
+          } else {
+            computedSaldo = isInc ? monto : -monto;
+          }
+        } else {
+          computedSaldo = calculateUpdatedAccountBalance(computedSaldo, monto, tipo, acc.tipo);
+        }
+      });
+
+      const accRef = doc(db, 'usuarios', currentUser.uid, 'cuentas', accId);
+      await updateDoc(accRef, { saldo: computedSaldo });
+      await syncAccountDebtBalance(currentUser.uid, accId, computedSaldo);
+      toast.success(`Saldo recalculado exitosamente: $${computedSaldo.toLocaleString('es-CO')}`);
+    } catch (err) {
+      console.error('Error al recalcular saldo:', err);
+      toast.error('Error al recalcular saldo');
     }
   };
 
@@ -3461,6 +3570,8 @@ export default function App() {
         currency: userProfileCurrency,
         language: userProfileLanguage,
         theme: userProfileTheme,
+        colorTheme: colorTheme,
+        advancedNotifications: advancedNotifications,
         fechaActualizacion: new Date().toISOString()
       }, { merge: true });
       toast.success('Perfil y preferencias guardadas exitosamente.');
@@ -3715,9 +3826,12 @@ export default function App() {
         return;
       }
 
-      const nuevoSaldo = txType === 'income' 
-        ? targetAccount.saldo + parsedAmount
-        : targetAccount.saldo - parsedAmount;
+      const nuevoSaldo = calculateUpdatedAccountBalance(
+        targetAccount.saldo,
+        parsedAmount,
+        txType,
+        targetAccount.tipo
+      );
 
       // 1. Agregar movimiento contable en Firestore
       await addDoc(collection(db, 'usuarios', currentUser.uid, 'movimientos'), {
@@ -3776,9 +3890,9 @@ export default function App() {
           if (accSnap.exists()) {
             const accData = accSnap.data();
             // Deshacer la operaci√≥n
-            const nuevoSaldo = (tipo === 'ingreso' || tipo === 'income')
-              ? accData.saldo - monto
-              : accData.saldo + monto;
+            const isIncome = tipo === 'ingreso' || tipo === 'income';
+            const undoType = isIncome ? 'egreso' : 'ingreso';
+            const nuevoSaldo = calculateUpdatedAccountBalance(accData.saldo, monto, undoType, accData.tipo);
             await updateDoc(accRef, { saldo: nuevoSaldo });
 
             // Sincronizar saldo de cuenta con la deuda asociada
@@ -3802,9 +3916,38 @@ export default function App() {
       toast.error('Por favor ingrese un nombre de cuenta v√°lido.');
       return;
     }
-    const parsedBalance = parseNumberMask(newAccountBalance);
-    const finalSubtipo = newAccountType === 'deuda' ? 'deudas' : newAccountSubtipo;
-    const isDebt = newAccountType === 'deuda';
+
+    const isCC = newAccountSubtipo === 'tarjeta_credito' || (newAccountType === 'deuda' && newAccountIcon === 'credit-card');
+    const isLoan = (newAccountType === 'deuda' || newAccountSubtipo === 'deudas') && !isCC;
+
+    const parsedCreditLimit = parseNumberMask(newAccountCreditLimit);
+    const parsedInitialDebt = parseNumberMask(newAccountInitialDebt);
+    const parsedOriginalDebt = parseNumberMask(newAccountOriginalDebt);
+    const parsedInitialPaid = parseNumberMask(newAccountPaidAmount);
+
+    let parsedBalance = 0;
+
+    if (isCC) {
+      const valCC = validateCreditCardCreation(parsedCreditLimit, parsedInitialDebt);
+      if (!valCC.valid) {
+        toast.error(valCC.error || 'Error en tarjeta de cr√©dito');
+        return;
+      }
+      parsedBalance = parsedInitialDebt;
+    } else if (isLoan) {
+      const valLoan = validateLoanCreation(parsedOriginalDebt, parsedInitialPaid);
+      if (!valLoan.valid) {
+        toast.error(valLoan.error || 'Error en deuda o pr√©stamo');
+        return;
+      }
+      parsedBalance = valLoan.outstandingBalance!;
+    } else {
+      parsedBalance = parseNumberMask(newAccountBalance);
+    }
+
+    const finalTipo = (isCC || isLoan) ? 'deuda' : newAccountType;
+    const finalSubtipo = isCC ? 'tarjeta_credito' : (isLoan ? 'deudas' : newAccountSubtipo);
+    const isDebt = finalTipo === 'deuda';
     const finalFechaCreacion = isDebt 
       ? new Date(newAccountDebtStartDate + 'T12:00:00').toISOString() 
       : new Date().toISOString();
@@ -3815,11 +3958,22 @@ export default function App() {
       const docRef = await addDoc(accountsRef, {
         nombre: newAccountName.trim(),
         alias: newAccountAlias.trim(),
-        tipo: newAccountType,
+        tipo: finalTipo,
         subtipo: finalSubtipo,
         saldo: parsedBalance,
         color: newAccountColor,
-        icono: newAccountIcon,
+        icono: isCC ? 'credit-card' : (isLoan ? 'landmark' : newAccountIcon),
+        isCreditCard: isCC,
+        ...(isCC ? {
+          creditLimit: parsedCreditLimit,
+          initialDebt: parsedInitialDebt,
+        } : {}),
+        ...(isLoan ? {
+          originalDebtAmount: parsedOriginalDebt,
+          originalDebt: parsedOriginalDebt,
+          paidAmount: parsedInitialPaid,
+          initialPaid: parsedInitialPaid,
+        } : {}),
         fechaCreacion: finalFechaCreacion,
         ...(isDebt ? { fechaInicio: newAccountDebtStartDate } : {})
       });
@@ -3830,15 +3984,17 @@ export default function App() {
         const defaultMinPayment = Math.ceil(parsedBalance * 0.05) || 50;
         const futureDate = new Date();
         futureDate.setDate(futureDate.getDate() + 30);
-        const defaultDueDate = futureDate.toISOString().split('T')[0];
+        const defaultDueDate = newAccountDebtDueDate || futureDate.toISOString().split('T')[0];
 
         const debtDocRef = await addDoc(debtsRef, {
           name: newAccountName.trim(),
           balance: parsedBalance,
-          originalDebt: parsedBalance,
+          originalDebt: isCC ? parsedCreditLimit : parsedOriginalDebt,
+          originalDebtAmount: isCC ? parsedCreditLimit : parsedOriginalDebt,
+          paidAmount: isCC ? (parsedCreditLimit - parsedInitialDebt) : parsedInitialPaid,
           minPayment: defaultMinPayment,
           dueDate: defaultDueDate,
-          type: newAccountIcon === 'credit-card' ? 'card' : 'loan',
+          type: isCC ? 'card' : 'loan',
           accountId: docRef.id,
           fechaCreacion: finalFechaCreacion,
           fechaInicio: newAccountDebtStartDate
@@ -3851,31 +4007,38 @@ export default function App() {
         await updateDoc(docRef, { debtId: createdDebtId });
       }
       
-      // Registrar transacci√≥n de saldo inicial
+      // Registrar transacci√≥n de saldo inicial si existe
       if (parsedBalance > 0) {
         await addDoc(collection(db, 'usuarios', currentUser.uid, 'movimientos'), {
           monto: parsedBalance,
-          tipo: newAccountType === 'credito' ? 'ingreso' : 'egreso',
-          categoria: 'Sueldo',
-          descripcion: `Saldo inicial - ${newAccountName}`,
+          tipo: (finalTipo === 'credito' && !isCC) ? 'ingreso' : 'egreso',
+          categoria: isCC ? 'Tarjeta de Cr√©dito' : (isLoan ? 'Pr√©stamos y Deudas' : 'Sueldo'),
+          descripcion: isCC ? `Saldo inicial adeudado - ${newAccountName}` : (isLoan ? `Saldo pendiente inicial - ${newAccountName}` : `Saldo inicial - ${newAccountName}`),
           fecha: isDebt ? newAccountDebtStartDate : new Date().toISOString().split('T')[0],
           fechaCreacion: new Date().toISOString(),
           accountId: docRef.id,
           cuentaId: docRef.id,
           amount: parsedBalance,
-          type: newAccountType === 'credito' ? 'income' : 'expense',
-          category: 'Sueldo',
-          description: `Saldo inicial - ${newAccountName}`,
+          type: (finalTipo === 'credito' && !isCC) ? 'income' : 'expense',
+          category: isCC ? 'Tarjeta de Cr√©dito' : (isLoan ? 'Pr√©stamos y Deudas' : 'Sueldo'),
+          description: isCC ? `Saldo inicial adeudado - ${newAccountName}` : (isLoan ? `Saldo pendiente inicial - ${newAccountName}` : `Saldo inicial - ${newAccountName}`),
           date: finalFechaCreacion
         });
       }
 
       toast.success('¬°Cuenta creada exitosamente!');
       setNewAccountName('');
+      setNewAccountAlias('');
       setNewAccountBalance('');
+      setNewAccountCreditLimit('');
+      setNewAccountInitialDebt('');
+      setNewAccountOriginalDebt('');
+      setNewAccountPaidAmount('');
+      setNewAccountDebtDueDate('');
       setNewAccountColor('emerald');
       setNewAccountIcon('wallet');
       setNewAccountSubtipo('disponible');
+      setNewAccountType('credito');
       setNewAccountDebtStartDate(new Date().toISOString().split('T')[0]);
       setShowNewAccountModal(false);
       setSelectedAccountId(docRef.id); // Autoseleccionar la cuenta creada
@@ -3938,16 +4101,37 @@ export default function App() {
       const targetAccount = accounts.find(a => a.id === selectedAccountId);
       if (!targetAccount) throw new Error("Account not found");
 
-      const nuevoSaldo = actTxType === 'income'
-        ? targetAccount.saldo + parsedAmount
-        : targetAccount.saldo - parsedAmount;
+      if (isCreditCardAccount(targetAccount)) {
+        const m = getCreditCardMetrics(targetAccount);
+        const res = calculateCreditCardMovement(m.usedCredit, m.creditLimit, parsedAmount, actTxType);
+        if (!res.valid) {
+          toast.error(res.error || 'Operaci√≥n no permitida para la tarjeta de cr√©dito.');
+          setActTxLoading(false);
+          return;
+        }
+      } else if (isLoanAccount(targetAccount)) {
+        const lm = getLoanMetrics(targetAccount);
+        const res = calculateLoanMovement(lm.originalDebt, lm.paidAmount, lm.outstandingBalance, parsedAmount, actTxType);
+        if (!res.valid) {
+          toast.error(res.error || 'Operaci√≥n no permitida para el pr√©stamo.');
+          setActTxLoading(false);
+          return;
+        }
+      }
+
+      const nuevoSaldo = calculateUpdatedAccountBalance(
+        targetAccount.saldo,
+        parsedAmount,
+        actTxType,
+        targetAccount.tipo
+      );
 
       // 1. Guardar movimiento
       await addDoc(collection(db, 'usuarios', currentUser.uid, 'movimientos'), {
         monto: parsedAmount,
         tipo: actTxType === 'income' ? 'ingreso' : 'egreso',
         categoria: actTxCategory,
-        descripcion: actTxDescription.trim() || (actTxType === 'income' ? 'Dep√≥sito' : 'Retiro'),
+        descripcion: actTxDescription.trim() || (actTxType === 'income' ? 'Dep√≥sito / Abono' : 'Retiro / Cargo'),
         fecha: new Date().toISOString().split('T')[0],
         fechaCreacion: new Date().toISOString(),
         accountId: selectedAccountId,
@@ -3955,13 +4139,23 @@ export default function App() {
         amount: parsedAmount,
         type: actTxType,
         category: actTxCategory,
-        description: actTxDescription.trim() || (actTxType === 'income' ? 'Dep√≥sito' : 'Retiro'),
+        description: actTxDescription.trim() || (actTxType === 'income' ? 'Dep√≥sito / Abono' : 'Retiro / Cargo'),
         date: new Date().toISOString()
       });
 
       // 2. Actualizar saldo
       const accRef = doc(db, 'usuarios', currentUser.uid, 'cuentas', selectedAccountId);
-      await updateDoc(accRef, { saldo: nuevoSaldo });
+      if (isLoanAccount(targetAccount)) {
+        const lm = getLoanMetrics(targetAccount);
+        const res = calculateLoanMovement(lm.originalDebt, lm.paidAmount, lm.outstandingBalance, parsedAmount, actTxType);
+        await updateDoc(accRef, {
+          saldo: res.newOutstandingBalance,
+          paidAmount: res.newPaidAmount,
+          originalDebtAmount: res.newOriginalDebt
+        });
+      } else {
+        await updateDoc(accRef, { saldo: nuevoSaldo });
+      }
 
       // Sincronizar saldo de cuenta con la deuda asociada
       await syncAccountDebtBalance(currentUser.uid, selectedAccountId, nuevoSaldo);
@@ -4016,8 +4210,18 @@ export default function App() {
         }
       }
 
-      const nuevoSaldoOrigen = sourceAccount.saldo - parsedAmount;
-      const nuevoSaldoDestino = targetAccount.saldo + parsedAmount;
+      const nuevoSaldoOrigen = calculateUpdatedAccountBalance(
+        sourceAccount.saldo,
+        parsedAmount,
+        'egreso',
+        sourceAccount.tipo
+      );
+      const nuevoSaldoDestino = calculateUpdatedAccountBalance(
+        targetAccount.saldo,
+        parsedAmount,
+        'ingreso',
+        targetAccount.tipo
+      );
 
       const descTransferencia = transferDescription.trim() || `Traspaso de fondos`;
 
@@ -4103,6 +4307,36 @@ export default function App() {
 
     try {
       const txRef = doc(db, 'usuarios', currentUser.uid, 'movimientos', txId);
+      const txSnap = await getDocFromServer(txRef);
+      if (txSnap.exists()) {
+        const txData = txSnap.data();
+        const accId = txData.accountId || txData.cuentaId;
+        const monto = txData.monto !== undefined ? txData.monto : (txData.amount || 0);
+        const tipo = txData.tipo !== undefined ? txData.tipo : (txData.type || 'egreso');
+
+        if (accId) {
+          const accRef = doc(db, 'usuarios', currentUser.uid, 'cuentas', accId);
+          const accSnap = await getDocFromServer(accRef);
+          if (accSnap.exists()) {
+            const accData = accSnap.data();
+            let nuevoSaldo = accData.saldo;
+
+            if (cur !== 'anulado' && nextStatus === 'anulado') {
+              const isIncome = tipo === 'ingreso' || tipo === 'income';
+              const undoType = isIncome ? 'egreso' : 'ingreso';
+              nuevoSaldo = calculateUpdatedAccountBalance(accData.saldo, monto, undoType, accData.tipo);
+            } else if (cur === 'anulado' && nextStatus !== 'anulado') {
+              nuevoSaldo = calculateUpdatedAccountBalance(accData.saldo, monto, tipo, accData.tipo);
+            }
+
+            if (nuevoSaldo !== accData.saldo) {
+              await updateDoc(accRef, { saldo: nuevoSaldo });
+              await syncAccountDebtBalance(currentUser.uid, accId, nuevoSaldo);
+            }
+          }
+        }
+      }
+
       await updateDoc(txRef, {
         reconciliationStatus: nextStatus,
         estadoConciliacion: nextStatus
@@ -4300,8 +4534,18 @@ export default function App() {
           }
         }
 
-        const nuevoSaldoOrigen = sourceAccount.saldo - parsedAmount;
-        const nuevoSaldoDestino = targetAccount.saldo + parsedAmount;
+        const nuevoSaldoOrigen = calculateUpdatedAccountBalance(
+          sourceAccount.saldo,
+          parsedAmount,
+          'egreso',
+          sourceAccount.tipo
+        );
+        const nuevoSaldoDestino = calculateUpdatedAccountBalance(
+          targetAccount.saldo,
+          parsedAmount,
+          'ingreso',
+          targetAccount.tipo
+        );
         const descTransferencia = desc || `Traspaso de fondos`;
 
         // 1. Guardar movimiento de egreso en la cuenta de origen
@@ -4364,9 +4608,12 @@ export default function App() {
           throw new Error("Cuenta no encontrada.");
         }
 
-        const nuevoSaldo = newTxType === 'income'
-          ? targetAccount.saldo + parsedAmount
-          : targetAccount.saldo - parsedAmount;
+        const nuevoSaldo = calculateUpdatedAccountBalance(
+          targetAccount.saldo,
+          parsedAmount,
+          newTxType,
+          targetAccount.tipo
+        );
 
         const finalDesc = desc || (newTxType === 'income' ? 'Ingreso Registrado' : 'Gasto Registrado');
 
@@ -4433,96 +4680,52 @@ export default function App() {
     
     // Buscar transacciones marcadas como recurrentes
     const userRecurring = transactions.filter(t => t.isRecurring);
-
-    // Plantillas por defecto si no existen
-    const defaultTemplates = [
-      { description: 'Arriendo', amount: 1200000, category: 'üè† Hogar', type: 'expense' as const, day: 1 },
-      { description: 'Salario / N√≥mina', amount: 3500000, category: 'üíº Sueldo', type: 'income' as const, day: 15 },
-      { description: 'Suscripci√≥n Netflix', amount: 45000, category: 'üé¨ Entretenimiento', type: 'expense' as const, day: 10 }
-    ];
-
+    if (userRecurring.length === 0) {
+      toast('No tienes movimientos recurrentes configurados. Marca "Repetir peri√≥dicamente" al crear un movimiento para automatizarlo.', { icon: '‚ÑπÔ∏è' });
+      return;
+    }
+    
     let createdCount = 0;
     try {
-      if (userRecurring.length > 0) {
-        for (const t of userRecurring) {
-          const day = t.recurringDay || 1;
-          const targetDayStr = day.toString().padStart(2, '0');
-          const targetDateStr = `${currentMonthYear}-${targetDayStr}`;
-          
-          const alreadyExists = transactions.some(item => 
-            item.description.includes(t.description) && item.date && item.date.startsWith(currentMonthYear)
-          );
-
-          if (!alreadyExists) {
-            const targetAccId = t.accountId || accounts[0]?.id || '';
-            const todayISO = new Date(targetDateStr).toISOString();
-
-            await addDoc(collection(db, 'usuarios', currentUser.uid, 'movimientos'), {
-              monto: t.amount,
-              tipo: t.type === 'income' ? 'ingreso' : 'egreso',
-              categoria: t.category,
-              descripcion: `[Recurrente] ${t.description}`,
-              fecha: targetDateStr,
-              fechaCreacion: new Date().toISOString(),
-              accountId: targetAccId,
-              cuentaId: targetAccId,
-              amount: t.amount,
-              type: t.type,
-              category: t.category,
-              description: `[Recurrente] ${t.description}`,
-              date: todayISO,
-              tags: [...(t.tags || []), '#Recurrente'],
-              reconciliationStatus: 'conciliado'
-            });
-
-            // Actualizar saldo de la cuenta
-            if (targetAccId) {
-              const acc = accounts.find(a => a.id === targetAccId);
-              if (acc) {
-                const newBal = t.type === 'income' ? acc.saldo + t.amount : acc.saldo - t.amount;
-                await updateDoc(doc(db, 'usuarios', currentUser.uid, 'cuentas', targetAccId), { saldo: newBal });
-              }
+      for (const t of userRecurring) {
+        const day = t.recurringDay || 1;
+        const targetDayStr = day.toString().padStart(2, '0');
+        const targetDateStr = `${currentMonthYear}-${targetDayStr}`;
+        
+        const alreadyExists = transactions.some(item => 
+          item.description.includes(t.description) && item.date && item.date.startsWith(currentMonthYear)
+        );
+        if (!alreadyExists) {
+          const targetAccId = t.accountId || accounts[0]?.id || '';
+          const todayISO = new Date(targetDateStr).toISOString();
+          await addDoc(collection(db, 'usuarios', currentUser.uid, 'movimientos'), {
+            monto: t.amount,
+            tipo: t.type === 'income' ? 'ingreso' : 'egreso',
+            categoria: t.category,
+            descripcion: `[Recurrente] ${t.description}`,
+            fecha: targetDateStr,
+            fechaCreacion: new Date().toISOString(),
+            accountId: targetAccId,
+            cuentaId: targetAccId,
+            amount: t.amount,
+            type: t.type,
+            category: t.category,
+            description: `[Recurrente] ${t.description}`,
+            date: todayISO,
+            tags: [...(t.tags || []), '#Recurrente'],
+            reconciliationStatus: 'conciliado'
+          });
+          // Actualizar saldo de la cuenta
+          if (targetAccId) {
+            const acc = accounts.find(a => a.id === targetAccId);
+            if (acc) {
+              const newBal = calculateUpdatedAccountBalance(acc.saldo, t.amount, t.type, acc.tipo);
+              await updateDoc(doc(db, 'usuarios', currentUser.uid, 'cuentas', targetAccId), { saldo: newBal });
             }
-            createdCount++;
           }
-        }
-      } else {
-        // Usar plantillas por defecto para demostraci√≥n fluida
-        for (const t of defaultTemplates) {
-          const targetDateStr = `${currentMonthYear}-${t.day.toString().padStart(2, '0')}`;
-          const alreadyExists = transactions.some(item => 
-            item.description.toLowerCase().includes(t.description.toLowerCase()) && item.date && item.date.startsWith(currentMonthYear)
-          );
-
-          if (!alreadyExists && accounts.length > 0) {
-            const targetAccId = accounts[0].id;
-            const todayISO = new Date(targetDateStr).toISOString();
-
-            await addDoc(collection(db, 'usuarios', currentUser.uid, 'movimientos'), {
-              monto: t.amount,
-              tipo: t.type === 'income' ? 'ingreso' : 'egreso',
-              categoria: t.category,
-              descripcion: `[Recurrente] ${t.description}`,
-              fecha: targetDateStr,
-              fechaCreacion: new Date().toISOString(),
-              accountId: targetAccId,
-              cuentaId: targetAccId,
-              amount: t.amount,
-              type: t.type,
-              category: t.category,
-              description: `[Recurrente] ${t.description}`,
-              date: todayISO,
-              tags: ['#Recurrente'],
-              reconciliationStatus: 'conciliado'
-            });
-
-            const newBal = t.type === 'income' ? accounts[0].saldo + t.amount : accounts[0].saldo - t.amount;
-            await updateDoc(doc(db, 'usuarios', currentUser.uid, 'cuentas', targetAccId), { saldo: newBal });
-            createdCount++;
-          }
+          createdCount++;
         }
       }
-
       if (createdCount > 0) {
         toast.success(`üéâ Se procesaron ${createdCount} movimiento(s) recurrente(s) para este mes.`);
       } else {
@@ -6287,13 +6490,12 @@ export class DashboardComponent {
                     {/* BANNER AHORRO POTENCIAL Y ALERTAS DESTACADAS */}
                     {(() => {
                       const activeSubs = dbSubscriptions.filter(s => s.status === 'active');
-                      const monthlyCost = activeSubs.reduce((sum, s) => sum + s.cost, 0);
+                      const monthlyCost = activeSubs.reduce((sum, s) => sum + (s.cost || 0), 0);
                       const annualCost = monthlyCost * 12;
-
                       // Calcular suscripciones no usadas o de uso ocasional
                       const unusedSubs = activeSubs.filter(s => s.usage === 'No' || s.usage === 'A veces');
-                      const potentialSavingsAnnual = unusedSubs.reduce((sum, s) => sum + (s.cost * 12), 0) || 1250000;
-                      const unusedCount = unusedSubs.length || 3;
+                      const potentialSavingsAnnual = unusedSubs.reduce((sum, s) => sum + ((s.cost || 0) * 12), 0);
+                      const unusedCount = unusedSubs.length;
 
                       return (
                         <div className="flex flex-col gap-4 w-full">
@@ -6303,7 +6505,7 @@ export class DashboardComponent {
                               <div className="absolute right-4 top-4 text-emerald-500/20"><Wallet className="w-8 h-8" /></div>
                               <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Gasto Mensual Estimado</span>
                               <span className="text-xl font-black text-emerald-400 font-mono mt-1">
-                                ${monthlyCost > 0 ? monthlyCost.toLocaleString('es-CO') : '185.000'}
+                                ${monthlyCost.toLocaleString('es-CO')}
                               </span>
                               <span className="text-[10px] text-slate-500 mt-0.5">Cobros recurrentes programados</span>
                             </div>
@@ -6312,7 +6514,7 @@ export class DashboardComponent {
                               <div className="absolute right-4 top-4 text-purple-500/20"><Sparkles className="w-8 h-8" /></div>
                               <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Gasto Anual Proyectado</span>
                               <span className="text-xl font-black text-purple-400 font-mono mt-1">
-                                ${annualCost > 0 ? annualCost.toLocaleString('es-CO') : '2.220.000'}
+                                ${annualCost.toLocaleString('es-CO')}
                               </span>
                               <span className="text-[10px] text-slate-500 mt-0.5">Costo total de financiamiento</span>
                             </div>
@@ -6321,66 +6523,44 @@ export class DashboardComponent {
                               <div className="absolute right-4 top-4 text-sky-500/20"><Tv className="w-8 h-8" /></div>
                               <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Suscripciones Activas</span>
                               <span className="text-xl font-black text-white font-mono mt-1">
-                                {activeSubs.length} / {dbSubscriptions.length || 3}
+                                {activeSubs.length} / {dbSubscriptions.length}
                               </span>
                               <span className="text-[10px] text-slate-500 mt-0.5">Plataformas y servicios</span>
                             </div>
                           </div>
 
                           {/* CARD DESTACADO: AHORRO POTENCIAL */}
-                          <div className="bg-gradient-to-r from-emerald-950/40 via-slate-900 to-slate-900 border border-emerald-500/30 rounded-2xl p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-xl">
-                            <div className="flex items-center gap-3">
-                              <div className="p-2.5 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 shrink-0">
-                                <Sparkles className="w-5 h-5 fill-emerald-500/20" />
-                              </div>
-                              <div>
-                                <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Ahorro potencial</h4>
-                                <p className="text-sm font-medium text-white mt-0.5">
-                                  Si cancelas <strong className="text-emerald-400 font-extrabold">{unusedCount} suscripciones</strong> ahorrar√°s <strong className="text-emerald-400 font-mono font-black text-base">${potentialSavingsAnnual.toLocaleString('es-CO')}</strong> al a√±o.
-                                </p>
-                              </div>
-                            </div>
-                            <span className="text-[10px] bg-emerald-500/10 text-emerald-300 font-mono px-3 py-1.5 rounded-xl border border-emerald-500/20 shrink-0">
-                              Optimizaci√≥n Inteligente
-                            </span>
-                          </div>
-
-                          {/* TARJETAS DE ALERTAS: INCREMENTOS Y RECORDATORIO DE RENOVACI√ìN */}
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                            {/* ALERTA INCREMENTOS DE PRECIO */}
-                            <div className="bg-slate-900/60 border border-amber-500/20 rounded-2xl p-4 flex items-center justify-between gap-3 shadow-md">
+                          {unusedCount > 0 ? (
+                            <div className="bg-gradient-to-r from-emerald-950/40 via-slate-900 to-slate-900 border border-emerald-500/30 rounded-2xl p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-xl">
                               <div className="flex items-center gap-3">
-                                <div className="p-2 rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                                  <TrendingUp className="w-4 h-4" />
+                                <div className="p-2.5 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 shrink-0">
+                                  <Sparkles className="w-5 h-5 fill-emerald-500/20" />
                                 </div>
                                 <div>
-                                  <span className="text-[10px] text-amber-400 font-bold uppercase tracking-wider">Incrementos de Precio</span>
-                                  <p className="text-xs text-white font-semibold mt-0.5">
-                                    <strong className="text-amber-300">Netflix</strong> ‚Äî Subi√≥ <span className="text-amber-400 font-bold font-mono">15%</span> desde enero.
+                                  <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Ahorro potencial</h4>
+                                  <p className="text-sm font-medium text-white mt-0.5">
+                                    Si cancelas <strong className="text-emerald-400 font-extrabold">{unusedCount} {unusedCount === 1 ? 'suscripci√≥n' : 'suscripciones'}</strong> ahorrar√°s <strong className="text-emerald-400 font-mono font-black text-base">${potentialSavingsAnnual.toLocaleString('es-CO')}</strong> al a√±o.
                                   </p>
                                 </div>
                               </div>
+                              <span className="text-[10px] bg-emerald-500/10 text-emerald-300 font-mono px-3 py-1.5 rounded-xl border border-emerald-500/20 shrink-0">
+                                Optimizaci√≥n Inteligente
+                              </span>
                             </div>
-
-                            {/* ALERTA RECORDATORIO DE RENOVACI√ìN */}
-                            <div className="bg-slate-900/60 border border-sky-500/20 rounded-2xl p-4 flex items-center justify-between gap-3 shadow-md">
-                              <div className="flex items-center gap-3">
-                                <div className="p-2 rounded-xl bg-sky-500/10 text-sky-400 border border-sky-500/20">
-                                  <Clock className="w-4 h-4" />
-                                </div>
-                                <div>
-                                  <span className="text-[10px] text-sky-400 font-bold uppercase tracking-wider">Recordatorio de Cobro</span>
-                                  <p className="text-xs text-white font-semibold mt-0.5">
-                                    Renueva en <span className="text-sky-300 font-bold font-mono">3 d√≠as</span>.
-                                  </p>
-                                </div>
+                          ) : (
+                            <div className="bg-slate-900/40 border border-white/5 rounded-2xl p-4 flex items-center justify-between gap-3">
+                              <div className="flex items-center gap-2.5">
+                                <Sparkles className="w-4 h-4 text-slate-500" />
+                                <span className="text-xs text-slate-400">
+                                  {dbSubscriptions.length === 0 ? 'No tienes suscripciones registradas a√∫n.' : 'Todas tus suscripciones activas est√°n en uso frecuente.'}
+                                </span>
                               </div>
+                              <span className="text-[10px] text-slate-500">Sin gastos innecesarios</span>
                             </div>
-                          </div>
+                          )}
                         </div>
                       );
                     })()}
-
                     {/* LISTA DE SUSCRIPCIONES CON CONTROL DE USO */}
                     <div className="bg-white/5 border border-white/10 rounded-2xl p-6 shadow-xl flex flex-col gap-4">
                       <div className="flex items-center justify-between border-b border-white/5 pb-3">
@@ -6544,86 +6724,104 @@ export class DashboardComponent {
                   });
 
                   // 2. C√°lculos para el Score de Salud Financiera
+                  const summary = calculateFinancialSummary(accounts, dbDebts);
                   const totInc = transactions.filter(t => t.type === 'income' || t.tipo === 'ingreso').reduce((sum, t) => sum + t.amount, 0);
                   const totExp = transactions.filter(t => t.type === 'expense' || t.tipo === 'egreso').reduce((sum, t) => sum + t.amount, 0);
                   const totSav = dbSavingsGoals.reduce((sum, s) => sum + s.currentSaved, 0);
-                  const totDeb = dbDebts.reduce((sum, d) => sum + d.balance, 0);
+                  const totDeb = summary.totalLiabilities;
+                  const hasStatsActivity = accounts.length > 0 || transactions.length > 0 || dbDebts.length > 0 || dbSavingsGoals.length > 0;
 
-                  let score = 550; // Base
-                  if (totInc > 0) {
-                    const ratio = totExp / totInc;
-                    if (ratio < 0.4) score += 150;
-                    else if (ratio < 0.7) score += 50;
-                    else score -= 100;
+                  let score = 0;
+                  let level = 'Sin Actividad';
+                  let colorClass = 'text-slate-400';
+                  let barColor = 'stroke-slate-600';
+
+                  if (hasStatsActivity && (totInc > 0 || totExp > 0 || totSav > 0 || totDeb > 0 || accounts.length > 0)) {
+                    score = 550; // Base
+                    if (totInc > 0) {
+                      const ratio = totExp / totInc;
+                      if (ratio < 0.4) score += 150;
+                      else if (ratio < 0.7) score += 50;
+                      else score -= 100;
+                    }
+                    if (totSav > 500000) score += 100;
+                    if (totDeb > 5000000) score -= 120;
+                    else if (totDeb === 0 && accounts.length > 0) score += 120;
+
+                    score = Math.max(300, Math.min(850, score));
+
+                    if (score >= 750) {
+                      level = 'Excelente üëë';
+                      colorClass = 'text-emerald-400';
+                      barColor = 'stroke-emerald-500';
+                    } else if (score >= 620) {
+                      level = 'Favorable üëç';
+                      colorClass = 'text-blue-400';
+                      barColor = 'stroke-blue-500';
+                    } else if (score >= 500) {
+                      level = 'Moderado ‚ö†Ô∏è';
+                      colorClass = 'text-amber-400';
+                      barColor = 'stroke-amber-500';
+                    } else {
+                      level = 'En Alerta üö®';
+                      colorClass = 'text-rose-400';
+                      barColor = 'stroke-rose-500';
+                    }
                   }
-                  if (totSav > 500000) score += 100;
-                  if (totDeb > 5000000) score -= 120;
-                  else if (totDeb === 0) score += 120;
 
-                  score = Math.max(300, Math.min(850, score));
-
-                  let level = 'Favorable';
-                  let colorClass = 'text-emerald-400';
-                  let barColor = 'stroke-emerald-500';
-                  if (score >= 750) {
-                    level = 'Excelente üëë';
-                    colorClass = 'text-emerald-400';
-                    barColor = 'stroke-emerald-500';
-                  } else if (score >= 620) {
-                    level = 'Favorable üëç';
-                    colorClass = 'text-blue-400';
-                    barColor = 'stroke-blue-500';
-                  } else if (score >= 500) {
-                    level = 'Moderado ‚ö†Ô∏è';
-                    colorClass = 'text-amber-400';
-                    barColor = 'stroke-amber-500';
-                  } else {
-                    level = 'En Alerta üö®';
-                    colorClass = 'text-rose-400';
-                    barColor = 'stroke-rose-500';
-                  }
-
-                  const scoreDashoffset = 251.2 - (251.2 * ((score - 300) / 550));
+                  const scoreDashoffset = score > 0 ? (251.2 - (251.2 * ((score - 300) / 550))) : 251.2;
 
                   // Tasa de Ahorro
                   const savingsRate = totInc > 0 ? Math.round(((totInc - totExp) / totInc) * 100) : 0;
-                  let savingsLabel = 'Baja (0%)';
-                  let savingsColor = 'text-rose-400';
-                  if (savingsRate >= 30) {
-                    savingsLabel = `Excelente (+${savingsRate}%)`;
-                    savingsColor = 'text-emerald-400';
-                  } else if (savingsRate >= 15) {
-                    savingsLabel = `Favorable (+${savingsRate}%)`;
-                    savingsColor = 'text-emerald-400';
-                  } else if (savingsRate > 0) {
-                    savingsLabel = `Moderada (+${savingsRate}%)`;
-                    savingsColor = 'text-amber-400';
-                  } else if (savingsRate < 0) {
-                    savingsLabel = `D√©ficit (${savingsRate}%)`;
-                    savingsColor = 'text-rose-400';
+                  let savingsLabel = 'Sin datos (0%)';
+                  let savingsColor = 'text-slate-400';
+                  if (totInc > 0) {
+                    if (savingsRate >= 30) {
+                      savingsLabel = `Excelente (+${savingsRate}%)`;
+                      savingsColor = 'text-emerald-400';
+                    } else if (savingsRate >= 15) {
+                      savingsLabel = `Favorable (+${savingsRate}%)`;
+                      savingsColor = 'text-emerald-400';
+                    } else if (savingsRate > 0) {
+                      savingsLabel = `Moderada (+${savingsRate}%)`;
+                      savingsColor = 'text-amber-400';
+                    } else if (savingsRate < 0) {
+                      savingsLabel = `D√©ficit (${savingsRate}%)`;
+                      savingsColor = 'text-rose-400';
+                    } else {
+                      savingsLabel = 'Neutra (0%)';
+                      savingsColor = 'text-slate-400';
+                    }
                   }
 
                   // Raz√≥n de Endeudamiento
-                  const totalAssets = accounts.reduce((sum, a) => sum + (a.saldo || a.balance || 0), 0);
+                  const totalAssets = summary.totalAssets;
                   const debtRatio = totalAssets > 0 ? Math.round((totDeb / (totalAssets + totDeb)) * 100) : (totDeb > 0 ? 100 : 0);
-                  let debtLabel = 'Excelente (0%)';
-                  let debtColor = 'text-emerald-400';
-                  if (debtRatio > 50) {
-                    debtLabel = `Cr√≠tico (${debtRatio}%)`;
-                    debtColor = 'text-rose-400';
-                  } else if (debtRatio > 30) {
-                    debtLabel = `Alto (${debtRatio}%)`;
-                    debtColor = 'text-amber-400';
-                  } else if (debtRatio > 10) {
-                    debtLabel = `Moderado (${debtRatio}%)`;
-                    debtColor = 'text-slate-300';
-                  } else if (debtRatio > 0) {
-                    debtLabel = `Bajo (${debtRatio}%)`;
+                  let debtLabel = 'Sin deuda (0%)';
+                  let debtColor = 'text-slate-400';
+                  if (totDeb > 0) {
+                    if (debtRatio > 50) {
+                      debtLabel = `Cr√≠tico (${debtRatio}%)`;
+                      debtColor = 'text-rose-400';
+                    } else if (debtRatio > 30) {
+                      debtLabel = `Alto (${debtRatio}%)`;
+                      debtColor = 'text-amber-400';
+                    } else if (debtRatio > 10) {
+                      debtLabel = `Moderado (${debtRatio}%)`;
+                      debtColor = 'text-slate-300';
+                    } else {
+                      debtLabel = `Bajo (${debtRatio}%)`;
+                      debtColor = 'text-emerald-400';
+                    }
+                  } else if (totalAssets > 0) {
+                    debtLabel = 'Excelente (0%)';
                     debtColor = 'text-emerald-400';
                   }
 
                   // Cumplimiento de Presupuestos
-                  let complianceRate = 100;
+                  let complianceRate = 0;
+                  let complianceLabel = 'Sin presupuestos (0%)';
+                  let complianceColor = 'text-slate-400';
                   if (dbBudgets.length > 0) {
                     let compliantCount = 0;
                     dbBudgets.forEach(b => {
@@ -6635,21 +6833,19 @@ export class DashboardComponent {
                       }
                     });
                     complianceRate = Math.round((compliantCount / dbBudgets.length) * 100);
-                  }
-                  let complianceLabel = 'Excelente (100%)';
-                  let complianceColor = 'text-emerald-400';
-                  if (complianceRate >= 90) {
-                    complianceLabel = `Excelente (${complianceRate}%)`;
-                    complianceColor = 'text-emerald-400';
-                  } else if (complianceRate >= 70) {
-                    complianceLabel = `Favorable (${complianceRate}%)`;
-                    complianceColor = 'text-blue-400';
-                  } else if (complianceRate >= 50) {
-                    complianceLabel = `Moderado (${complianceRate}%)`;
-                    complianceColor = 'text-amber-400';
-                  } else {
-                    complianceLabel = `En Alerta (${complianceRate}%)`;
-                    complianceColor = 'text-rose-400';
+                    if (complianceRate >= 90) {
+                      complianceLabel = `Excelente (${complianceRate}%)`;
+                      complianceColor = 'text-emerald-400';
+                    } else if (complianceRate >= 70) {
+                      complianceLabel = `Favorable (${complianceRate}%)`;
+                      complianceColor = 'text-blue-400';
+                    } else if (complianceRate >= 50) {
+                      complianceLabel = `Moderado (${complianceRate}%)`;
+                      complianceColor = 'text-amber-400';
+                    } else {
+                      complianceLabel = `En Alerta (${complianceRate}%)`;
+                      complianceColor = 'text-rose-400';
+                    }
                   }
 
                   // Helpers de Color
@@ -6763,15 +6959,8 @@ export class DashboardComponent {
                         };
                       });
                     } else {
-                      displayUsingFallback = true;
-                      finalCategoryDistribution = [
-                        { category: 'üçî Alimentaci√≥n', amount: 300000, percentage: 30, color: '#10b981' },
-                        { category: 'üè† Vivienda', amount: 200000, percentage: 20, color: '#3b82f6' },
-                        { category: 'üöó Transporte', amount: 150000, percentage: 15, color: '#f59e0b' },
-                        { category: 'üí≥ Deudas', amount: 100000, percentage: 10, color: '#ef4444' },
-                        { category: 'üé¨ Entretenimiento', amount: 80000, percentage: 8, color: '#ec4899' },
-                        { category: 'üí° Otros', amount: 170000, percentage: 17, color: '#8b5cf6' }
-                      ];
+                      displayUsingFallback = false;
+                      finalCategoryDistribution = [];
                     }
                   }
 
@@ -6820,7 +7009,7 @@ export class DashboardComponent {
                       if (userProfileCurrency === 'COP') {
                         displayValue = `COP ${(item.value / 1000000).toFixed(2)}M`;
                       } else {
-                        displayValue = `${userProfileCurrency} $${item.value.toLocaleString('es-CO')}`;
+                        displayValue = `${userProfileCurrency} ${item.value.toLocaleString('es-CO')}`;
                       }
                       return {
                         ...item,
@@ -6828,14 +7017,12 @@ export class DashboardComponent {
                       };
                     });
                   } else {
-                    const mockValues = [4.2, 3.8, 4.5, 5.1, 4.9, 6.8, 3.5, 3.9, 4.1, 4.4, 4.7, 5.2];
-                    maxHistVal = 7.2;
-                    finalHistoricalData = last12MonthsData.map((item, idx) => {
-                      const mockValInM = mockValues[idx];
+                    maxHistVal = 1;
+                    finalHistoricalData = last12MonthsData.map((item) => {
                       return {
                         label: item.label,
-                        value: mockValInM,
-                        displayValue: `COP ${mockValInM}M (Ejemplo)`
+                        value: 0,
+                        displayValue: userProfileCurrency === 'COP' ? 'COP 0' : '$0'
                       };
                     });
                   }
@@ -6947,62 +7134,64 @@ export class DashboardComponent {
                         <div className="bg-white/5 border border-white/10 rounded-2xl p-6 shadow-xl flex flex-col gap-4">
                           <div className="flex justify-between items-center border-b border-white/5 pb-2">
                             <h4 className="font-bold text-white text-xs tracking-wider uppercase">Distribuci√≥n de Gastos Mensuales</h4>
-                            {displayUsingFallback && (
-                              <span className="text-[9px] font-mono text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded border border-amber-400/20">Ejemplo (Sin transacciones)</span>
-                            )}
+                            <span className="text-[10px] font-mono text-slate-500">Por categor√≠a</span>
                           </div>
-
                           {/* SVG Pie Chart Premium e Interactivo */}
-                          <div className="flex flex-col sm:flex-row items-center gap-6 py-2">
-                            {/* SVG Donut */}
-                            <div className="w-40 h-40 shrink-0 relative flex items-center justify-center">
-                              {(() => {
-                                let accumulatedOffset = 0;
-                                return (
-                                  <svg className="w-full h-full -rotate-90" viewBox="0 0 36 36">
-                                    <circle cx="18" cy="18" r="15.915" fill="transparent" stroke="rgba(255,255,255,0.03)" strokeWidth="4" />
-                                    {finalCategoryDistribution.map((item, idx) => {
-                                      const pct = item.percentage;
-                                      if (pct <= 0) return null;
-                                      const offset = accumulatedOffset;
-                                      accumulatedOffset += pct;
-                                      return (
-                                        <circle 
-                                          key={idx}
-                                          cx="18" 
-                                          cy="18" 
-                                          r="15.915" 
-                                          fill="transparent" 
-                                          stroke={item.color} 
-                                          strokeWidth="4" 
-                                          strokeDasharray={`${pct} ${100 - pct}`} 
-                                          strokeDashoffset={-offset} 
-                                          className="transition-all duration-500"
-                                        />
-                                      );
-                                    })}
-                                  </svg>
-                                );
-                              })()}
-                              <div className="absolute flex flex-col items-center">
-                                <span className="text-xl font-black text-white font-mono">100%</span>
-                                <span className="text-[8px] text-slate-500 font-bold uppercase">Clasificado</span>
+                          {finalCategoryDistribution.length === 0 ? (
+                            <div className="py-10 text-center text-xs text-slate-500 flex flex-col items-center justify-center gap-2">
+                              <span>No hay egresos registrados a√∫n para graficar la distribuci√≥n.</span>
+                            </div>
+                          ) : (
+                            <div className="flex flex-col sm:flex-row items-center gap-6 py-2">
+                              {/* SVG Donut */}
+                              <div className="w-40 h-40 shrink-0 relative flex items-center justify-center">
+                                {(() => {
+                                  let accumulatedOffset = 0;
+                                  return (
+                                    <svg className="w-full h-full -rotate-90" viewBox="0 0 36 36">
+                                      <circle cx="18" cy="18" r="15.915" fill="transparent" stroke="rgba(255,255,255,0.03)" strokeWidth="4" />
+                                      {finalCategoryDistribution.map((item, idx) => {
+                                        const pct = item.percentage;
+                                        if (pct <= 0) return null;
+                                        const offset = accumulatedOffset;
+                                        accumulatedOffset += pct;
+                                        return (
+                                          <circle 
+                                            key={idx}
+                                            cx="18" 
+                                            cy="18" 
+                                            r="15.915" 
+                                            fill="transparent" 
+                                            stroke={item.color} 
+                                            strokeWidth="4" 
+                                            strokeDasharray={`${pct} ${100 - pct}`}
+                                            strokeDashoffset={-offset} 
+                                            className="transition-all duration-500"
+                                          />
+                                        );
+                                      })}
+                                    </svg>
+                                  );
+                                })()}
+                                <div className="absolute flex flex-col items-center">
+                                  <span className="text-xl font-black text-white font-mono">100%</span>
+                                  <span className="text-[8px] text-slate-500 font-bold uppercase">Clasificado</span>
+                                </div>
+                              </div>
+                              {/* Legend / Table Breakdown */}
+                              <div className="flex-1 w-full grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5 text-xs max-h-40 overflow-y-auto pr-1">
+                                {finalCategoryDistribution.map((item, idx) => (
+                                  <div key={idx} className="flex items-center justify-between gap-2 border-b border-white/5 pb-1 sm:pb-0 sm:border-0 truncate">
+                                    <div className="flex items-center gap-2 truncate">
+                                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: item.color }}></span>
+                                      <span className="text-slate-400 truncate">{item.category}</span>
+                                    </div>
+                                    <span className="text-white font-bold ml-1 shrink-0">{item.percentage}%</span>
+                                  </div>
+                                ))}
                               </div>
                             </div>
-
-                            {/* Legend / Table Breakdown */}
-                            <div className="flex-1 w-full grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5 text-xs max-h-40 overflow-y-auto pr-1">
-                              {finalCategoryDistribution.map((item, idx) => (
-                                <div key={idx} className="flex items-center justify-between gap-2 border-b border-white/5 pb-1 sm:pb-0 sm:border-0 truncate">
-                                  <div className="flex items-center gap-2 truncate">
-                                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: item.color }}></span>
-                                    <span className="text-slate-400 truncate">{item.category}</span>
-                                  </div>
-                                  <span className="text-white font-bold ml-1 shrink-0">{item.percentage}%</span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
+                          )}
                         </div>
 
                         {/* Gr√°fico Hist√≥rico de Gastos: √öltimos 12 meses */}
@@ -7352,17 +7541,37 @@ export class DashboardComponent {
                         {(() => {
                           // 1. REPORTE COMPARATIVO ENTRE PER√çODOS
                           if (reportType === 'comparativo-periodos') {
-                            const incCurrent = transactions.filter(t => t.type === 'income' || t.tipo === 'ingreso').reduce((s, t) => s + t.amount, 0);
-                            const expCurrent = transactions.filter(t => t.type === 'expense' || t.tipo === 'egreso').reduce((s, t) => s + t.amount, 0);
+                            const now = new Date();
+                            const currentMonth = now.getMonth();
+                            const currentYear = now.getFullYear();
+                            const prevMonth = currentMonth === 0 ? 11 : currentMonth - 1;
+                            const prevYear = currentMonth === 0 ? currentYear - 1 : currentYear;
+
+                            const currentMonthTxs = transactions.filter(t => {
+                              const dStr = t.date || (t as any).fecha;
+                              if (!dStr) return false;
+                              const d = new Date(dStr);
+                              return !isNaN(d.getTime()) && d.getFullYear() === currentYear && d.getMonth() === currentMonth;
+                            });
+
+                            const prevMonthTxs = transactions.filter(t => {
+                              const dStr = t.date || (t as any).fecha;
+                              if (!dStr) return false;
+                              const d = new Date(dStr);
+                              return !isNaN(d.getTime()) && d.getFullYear() === prevYear && d.getMonth() === prevMonth;
+                            });
+
+                            const incCurrent = currentMonthTxs.filter(t => t.type === 'income' || (t as any).tipo === 'ingreso').reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
+                            const expCurrent = currentMonthTxs.filter(t => t.type === 'expense' || (t as any).tipo === 'egreso').reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
                             const netCurrent = incCurrent - expCurrent;
 
-                            // Periodo anterior simulado/comparativo
-                            const incPrev = Math.round(incCurrent * 0.92);
-                            const expPrev = Math.round(expCurrent * 1.05);
+                            const incPrev = prevMonthTxs.filter(t => t.type === 'income' || (t as any).tipo === 'ingreso').reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
+                            const expPrev = prevMonthTxs.filter(t => t.type === 'expense' || (t as any).tipo === 'egreso').reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
                             const netPrev = incPrev - expPrev;
 
                             const incDiff = incCurrent - incPrev;
                             const expDiff = expCurrent - expPrev;
+                            const hasData = incCurrent > 0 || expCurrent > 0 || incPrev > 0 || expPrev > 0;
 
                             return (
                               <div className="flex flex-col gap-4">
@@ -7372,10 +7581,10 @@ export class DashboardComponent {
                                     <div className="flex items-baseline justify-between mt-1">
                                       <span className="text-base font-bold text-white font-mono">${incCurrent.toLocaleString('es-CO')}</span>
                                       <span className={`text-xs font-bold font-mono ${incDiff >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                                        {incDiff >= 0 ? `+${Math.round((incDiff/(incPrev||1))*100)}%` : `${Math.round((incDiff/(incPrev||1))*100)}%`}
+                                        {incPrev > 0 ? (incDiff >= 0 ? `+${Math.round((incDiff/incPrev)*100)}%` : `${Math.round((incDiff/incPrev)*100)}%`) : (incCurrent > 0 ? '+100%' : '0%')}
                                       </span>
                                     </div>
-                                    <span className="text-[9px] text-slate-500 block mt-1">Vs Per√≠odo Anterior (${incPrev.toLocaleString('es-CO')})</span>
+                                    <span className="text-[9px] text-slate-500 block mt-1">Vs Mes Anterior (${incPrev.toLocaleString('es-CO')})</span>
                                   </div>
 
                                   <div className="p-4 bg-slate-950/60 border border-white/5 rounded-xl">
@@ -7383,10 +7592,10 @@ export class DashboardComponent {
                                     <div className="flex items-baseline justify-between mt-1">
                                       <span className="text-base font-bold text-white font-mono">${expCurrent.toLocaleString('es-CO')}</span>
                                       <span className={`text-xs font-bold font-mono ${expDiff <= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                                        {expDiff <= 0 ? `${Math.round((expDiff/(expPrev||1))*100)}%` : `+${Math.round((expDiff/(expPrev||1))*100)}%`}
+                                        {expPrev > 0 ? (expDiff <= 0 ? `${Math.round((expDiff/expPrev)*100)}%` : `+${Math.round((expDiff/expPrev)*100)}%`) : (expCurrent > 0 ? '+100%' : '0%')}
                                       </span>
                                     </div>
-                                    <span className="text-[9px] text-slate-500 block mt-1">Vs Per√≠odo Anterior (${expPrev.toLocaleString('es-CO')})</span>
+                                    <span className="text-[9px] text-slate-500 block mt-1">Vs Mes Anterior (${expPrev.toLocaleString('es-CO')})</span>
                                   </div>
 
                                   <div className="p-4 bg-slate-950/60 border border-white/5 rounded-xl">
@@ -7395,7 +7604,7 @@ export class DashboardComponent {
                                       <span className={`text-base font-bold font-mono ${netCurrent >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>${netCurrent.toLocaleString('es-CO')}</span>
                                       <span className="text-xs font-bold text-slate-300 font-mono">{incCurrent > 0 ? Math.round((netCurrent/incCurrent)*100) : 0}%</span>
                                     </div>
-                                    <span className="text-[9px] text-slate-500 block mt-1">Margen sobre ingresos totales</span>
+                                    <span className="text-[9px] text-slate-500 block mt-1">{hasData ? 'Margen sobre ingresos del per√≠odo' : 'Sin movimientos registrados'}</span>
                                   </div>
                                 </div>
                               </div>
@@ -7404,9 +7613,10 @@ export class DashboardComponent {
 
                           // 2. REPORTE DE PATRIMONIO
                           if (reportType === 'patrimonio') {
-                            const totalActivos = accounts.filter(a => a.tipo !== 'deuda').reduce((s, a) => s + a.saldo, 0);
-                            const totalPasivos = dbDebts.reduce((s, d) => s + (d.remainingAmount || d.saldoPendiente || 0), 0);
-                            const patrimonioNeto = totalActivos - totalPasivos;
+                            const summary = calculateFinancialSummary(accounts, dbDebts);
+                            const totalActivos = summary.totalAssets;
+                            const totalPasivos = summary.totalLiabilities;
+                            const patrimonioNeto = summary.netWorth;
 
                             return (
                               <div className="flex flex-col gap-4">
@@ -7435,11 +7645,11 @@ export class DashboardComponent {
 
                           // 3. REPORTE DE IMPUESTOS PERSONALES
                           if (reportType === 'impuestos') {
-                            const grossIncome = transactions.filter(t => t.type === 'income' || t.tipo === 'ingreso').reduce((s, t) => s + t.amount, 0);
-                            const deductibleHealth = Math.round(grossIncome * 0.04);
-                            const deductiblePension = Math.round(grossIncome * 0.04);
+                            const grossIncome = transactions.filter(t => t.type === 'income' || t.tipo === 'ingreso').reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
+                            const deductibleHealth = grossIncome > 0 ? Math.round(grossIncome * 0.04) : 0;
+                            const deductiblePension = grossIncome > 0 ? Math.round(grossIncome * 0.04) : 0;
                             const estimatedTaxable = Math.max(0, grossIncome - deductibleHealth - deductiblePension);
-                            const estimatedTaxTier = estimatedTaxable > 50000000 ? '19%' : estimatedTaxable > 100000000 ? '28%' : '0%';
+                            const estimatedTaxTier = estimatedTaxable > 100000000 ? '28%' : estimatedTaxable > 50000000 ? '19%' : '0%';
 
                             return (
                               <div className="flex flex-col gap-4">
@@ -7471,6 +7681,9 @@ export class DashboardComponent {
                           // 4. REPORTE ANUAL CONSOLIDADO
                           if (reportType === 'reporte-anual') {
                             const months = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+                            const now = new Date();
+                            const currentYear = now.getFullYear();
+
                             return (
                               <div className="bg-slate-950/40 border border-white/5 rounded-xl overflow-hidden">
                                 <div className="p-3 bg-slate-900/60 border-b border-white/5 text-[10px] font-bold text-slate-400 uppercase grid grid-cols-12 gap-2">
@@ -7481,12 +7694,18 @@ export class DashboardComponent {
                                 </div>
                                 <div className="divide-y divide-white/5 max-h-[260px] overflow-y-auto">
                                   {months.map((m, i) => {
-                                    const inc = i === 6 ? transactions.filter(t => t.type === 'income' || t.tipo === 'ingreso').reduce((s, t) => s + t.amount, 0) : Math.round(1500000 + (i * 120000));
-                                    const exp = i === 6 ? transactions.filter(t => t.type === 'expense' || t.tipo === 'egreso').reduce((s, t) => s + t.amount, 0) : Math.round(950000 + (i * 80000));
+                                    const monthTxs = transactions.filter(t => {
+                                      const dStr = t.date || (t as any).fecha;
+                                      if (!dStr) return false;
+                                      const d = new Date(dStr);
+                                      return !isNaN(d.getTime()) && d.getFullYear() === currentYear && d.getMonth() === i;
+                                    });
+                                    const inc = monthTxs.filter(t => t.type === 'income' || (t as any).tipo === 'ingreso').reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
+                                    const exp = monthTxs.filter(t => t.type === 'expense' || (t as any).tipo === 'egreso').reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
                                     const net = inc - exp;
                                     return (
                                       <div key={i} className="p-2.5 text-xs grid grid-cols-12 gap-2 hover:bg-white/5">
-                                        <span className="col-span-3 font-bold text-slate-300">{m} 2026</span>
+                                        <span className="col-span-3 font-bold text-slate-300">{m} {currentYear}</span>
                                         <span className="col-span-3 text-right font-mono text-emerald-400">${inc.toLocaleString('es-CO')}</span>
                                         <span className="col-span-3 text-right font-mono text-rose-400">${exp.toLocaleString('es-CO')}</span>
                                         <span className={`col-span-3 text-right font-mono font-bold ${net >= 0 ? 'text-white' : 'text-rose-400'}`}>${net.toLocaleString('es-CO')}</span>
@@ -7740,8 +7959,8 @@ export class DashboardComponent {
                       const gastosPrev = txsPrevMonth.filter(t => t.type === 'expense').reduce((sum, t) => sum + t.amount, 0);
 
                       // Variaciones
-                      const pctGastosVar = gastosPrev > 0 ? Math.round(((gastosMes - gastosPrev) / gastosPrev) * 100) : (gastosMes > 0 ? -12 : 0);
-                      const pctIngresosVar = ingresosPrev > 0 ? Math.round(((ingresosMes - ingresosPrev) / ingresosPrev) * 100) : (ingresosMes > 0 ? 8 : 0);
+                      const pctGastosVar = gastosPrev > 0 ? Math.round(((gastosMes - gastosPrev) / gastosPrev) * 100) : 0;
+                      const pctIngresosVar = ingresosPrev > 0 ? Math.round(((ingresosMes - ingresosPrev) / ingresosPrev) * 100) : 0;
 
                       // An√°lisis por categor√≠as mes actual vs anterior
                       const catExpensesThis: Record<string, number> = {};
@@ -7756,8 +7975,8 @@ export class DashboardComponent {
                         catExpensesPrev[cat] = (catExpensesPrev[cat] || 0) + t.amount;
                       });
 
-                      let categoryHighlight = 'transporte';
-                      let categoryHighlightPct = 12;
+                      let categoryHighlight = '';
+                      let categoryHighlightPct = 0;
                       let isReduction = true;
 
                       let maxDiffCatName = '';
@@ -7781,80 +8000,99 @@ export class DashboardComponent {
                       }
 
                       // Estimaci√≥n de variaci√≥n de patrimonio
+                      const hasFinancialActivity = accounts.length > 0 || transactions.length > 0 || dbDebts.length > 0 || dbSavingsGoals.length > 0;
                       const patrimonioAnteriorEstimate = patrimonioActual - (ingresosMes - gastosMes);
-                      let pctPatrimonioVar = patrimonioAnteriorEstimate !== 0 && !isNaN(patrimonioAnteriorEstimate)
+                      let pctPatrimonioVar = (patrimonioAnteriorEstimate !== 0 && !isNaN(patrimonioAnteriorEstimate))
                         ? Math.round(((patrimonioActual - patrimonioAnteriorEstimate) / Math.abs(patrimonioAnteriorEstimate)) * 100)
-                        : 6;
+                        : 0;
 
                       // 2. C√°lculo de Salud Financiera (Puntaje 0 - 100)
-                      const tasaAhorro = ingresosMes > 0 ? Math.max(0, ((ingresosMes - gastosMes) / ingresosMes) * 100) : 15;
-                      const scoreAhorro = Math.min(20, Math.max(0, Math.round((tasaAhorro / 20) * 20)));
+                      let healthScore = 0;
+                      let healthRating = 'Sin Actividad';
+                      let healthBadgeClass = 'text-slate-400 border-slate-500/30 bg-slate-500/10';
+                      let healthBullets: Array<{ ok: boolean; warning?: boolean; text: string }> = [];
 
-                      const ratioDeuda = (disponible + ahorros) > 0 ? (deudas / (disponible + ahorros)) * 100 : 0;
-                      const scoreDeuda = ratioDeuda <= 15 ? 20 : ratioDeuda <= 35 ? 14 : ratioDeuda <= 60 ? 8 : 2;
-
-                      const gastosRef = gastosMes > 0 ? gastosMes : 1000000;
-                      const mesesLiquidez = disponible / gastosRef;
-                      const scoreLiquidez = mesesLiquidez >= 1.5 ? 20 : mesesLiquidez >= 0.8 ? 14 : 6;
-
-                      let presupuestosCumplidos = 0;
-                      dbBudgets.forEach(b => {
-                        const spent = catExpensesThis[b.category] || 0;
-                        if (spent <= b.maxAmount) presupuestosCumplidos++;
-                      });
-                      const totalBudgets = dbBudgets.length || 1;
-                      const scorePresupuesto = Math.round((presupuestosCumplidos / totalBudgets) * 20);
-
-                      const mesesFondo = ahorros / gastosRef;
-                      const scoreFondo = mesesFondo >= 3 ? 20 : mesesFondo >= 1 ? 12 : 5;
-
-                      const healthScore = Math.min(100, Math.max(0, Math.round(scoreAhorro + scoreDeuda + scoreLiquidez + scorePresupuesto + scoreFondo) || 88));
-
-                      let healthRating = 'Excelente';
-                      let healthBadgeClass = 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10';
-                      if (healthScore < 50) {
-                        healthRating = 'En Riesgo';
-                        healthBadgeClass = 'text-rose-400 border-rose-500/30 bg-rose-500/10';
-                      } else if (healthScore < 70) {
-                        healthRating = 'Aceptable';
-                        healthBadgeClass = 'text-yellow-400 border-yellow-500/30 bg-yellow-500/10';
-                      } else if (healthScore < 85) {
-                        healthRating = 'Bueno';
-                        healthBadgeClass = 'text-blue-400 border-blue-500/30 bg-blue-500/10';
-                      }
-
-                      // Vi√±etas de Salud Financiera
-                      const healthBullets: Array<{ ok: boolean; warning?: boolean; text: string }> = [];
-                      if (tasaAhorro >= 10) {
-                        healthBullets.push({ ok: true, text: 'Buen ahorro' });
+                      if (!hasFinancialActivity || (disponible === 0 && ahorros === 0 && deudas === 0 && ingresosMes === 0 && gastosMes === 0)) {
+                        healthScore = 0;
+                        healthRating = 'Sin Actividad';
+                        healthBadgeClass = 'text-slate-400 border-slate-500/30 bg-slate-500/10';
+                        healthBullets = [
+                          { ok: true, text: 'Sin registros financieros a√∫n' },
+                          { ok: true, text: 'Sin pagos vencidos' },
+                          { ok: true, text: 'Sin excesos en categor√≠as' }
+                        ];
                       } else {
-                        healthBullets.push({ ok: false, warning: true, text: `Margen de ahorro ajustado (${tasaAhorro.toFixed(0)}%)` });
-                      }
+                        const tasaAhorro = ingresosMes > 0 ? Math.max(0, ((ingresosMes - gastosMes) / ingresosMes) * 100) : 0;
+                        const scoreAhorro = Math.min(20, Math.max(0, Math.round((tasaAhorro / 20) * 20)));
 
-                      const deudasVencidas = dbDebts.filter(d => {
-                        if (!d.dueDate) return false;
-                        const dDate = new Date(d.dueDate);
-                        return dDate < now;
-                      });
+                        const ratioDeuda = (disponible + ahorros) > 0 ? (deudas / (disponible + ahorros)) * 100 : (deudas > 0 ? 100 : 0);
+                        const scoreDeuda = (disponible + ahorros + deudas === 0) ? 0 : (ratioDeuda <= 15 ? 20 : ratioDeuda <= 35 ? 14 : ratioDeuda <= 60 ? 8 : 2);
 
-                      if (deudasVencidas.length === 0) {
-                        healthBullets.push({ ok: true, text: 'Sin pagos vencidos' });
-                      } else {
-                        healthBullets.push({ ok: false, warning: true, text: `${deudasVencidas.length} pago(s) vencido(s)` });
-                      }
+                        const gastosRef = gastosMes > 0 ? gastosMes : 0;
+                        const mesesLiquidez = gastosRef > 0 ? (disponible / gastosRef) : (disponible > 0 ? 2 : 0);
+                        const scoreLiquidez = disponible > 0 ? (mesesLiquidez >= 1.5 ? 20 : mesesLiquidez >= 0.8 ? 14 : 6) : 0;
 
-                      const sortedCats = Object.entries(catExpensesThis).sort((a, b) => b[1] - a[1]);
-                      if (sortedCats.length > 0 && sortedCats[0][1] > 0) {
-                        const topCatName = sortedCats[0][0].replace(/^[^\w\s]+/, '').trim();
-                        if (sortedCats[0][1] > gastosMes * 0.35) {
-                          healthBullets.push({ ok: false, warning: true, text: `Gastos en ${topCatName.toLowerCase()} elevados` });
+                        let presupuestosCumplidos = 0;
+                        dbBudgets.forEach(b => {
+                          const spent = catExpensesThis[b.category] || 0;
+                          if (spent <= b.maxAmount) presupuestosCumplidos++;
+                        });
+                        const scorePresupuesto = dbBudgets.length > 0 ? Math.round((presupuestosCumplidos / dbBudgets.length) * 20) : 0;
+
+                        const mesesFondo = gastosRef > 0 ? (ahorros / gastosRef) : (ahorros > 0 ? 3 : 0);
+                        const scoreFondo = ahorros > 0 ? (mesesFondo >= 3 ? 20 : mesesFondo >= 1 ? 12 : 5) : 0;
+
+                        healthScore = Math.min(100, Math.max(0, Math.round(scoreAhorro + scoreDeuda + scoreLiquidez + scorePresupuesto + scoreFondo)));
+
+                        if (healthScore === 0) {
+                          healthRating = 'Sin Actividad';
+                          healthBadgeClass = 'text-slate-400 border-slate-500/30 bg-slate-500/10';
+                        } else if (healthScore < 50) {
+                          healthRating = 'En Riesgo';
+                          healthBadgeClass = 'text-rose-400 border-rose-500/30 bg-rose-500/10';
+                        } else if (healthScore < 70) {
+                          healthRating = 'Aceptable';
+                          healthBadgeClass = 'text-yellow-400 border-yellow-500/30 bg-yellow-500/10';
+                        } else if (healthScore < 85) {
+                          healthRating = 'Bueno';
+                          healthBadgeClass = 'text-blue-400 border-blue-500/30 bg-blue-500/10';
                         } else {
-                          healthBullets.push({ ok: true, text: `Gasto principal en ${topCatName.toLowerCase()} controlado` });
+                          healthRating = 'Excelente';
+                          healthBadgeClass = 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10';
                         }
-                      } else {
-                        healthBullets.push({ ok: true, text: 'Sin excesos en categor√≠as' });
-                      }
 
+                        if (tasaAhorro >= 10) {
+                          healthBullets.push({ ok: true, text: 'Buen ahorro' });
+                        } else if (ingresosMes > 0) {
+                          healthBullets.push({ ok: false, warning: true, text: `Margen de ahorro ajustado (${tasaAhorro.toFixed(0)}%)` });
+                        } else {
+                          healthBullets.push({ ok: true, text: 'Sin ingresos registrados' });
+                        }
+
+                        const deudasVencidas = dbDebts.filter(d => {
+                          if (!d.dueDate) return false;
+                          const dDate = new Date(d.dueDate);
+                          return dDate < now;
+                        });
+
+                        if (deudasVencidas.length === 0) {
+                          healthBullets.push({ ok: true, text: 'Sin pagos vencidos' });
+                        } else {
+                          healthBullets.push({ ok: false, warning: true, text: `${deudasVencidas.length} pago(s) vencido(s)` });
+                        }
+
+                        const sortedCats = Object.entries(catExpensesThis).sort((a, b) => b[1] - a[1]);
+                        if (sortedCats.length > 0 && sortedCats[0][1] > 0) {
+                          const topCatName = sortedCats[0][0].replace(/^[^\w\s]+/, '').trim();
+                          if (sortedCats[0][1] > gastosMes * 0.35) {
+                            healthBullets.push({ ok: false, warning: true, text: `Gastos en ${topCatName.toLowerCase()} elevados` });
+                          } else {
+                            healthBullets.push({ ok: true, text: `Gasto principal en ${topCatName.toLowerCase()} controlado` });
+                          }
+                        } else {
+                          healthBullets.push({ ok: true, text: 'Sin excesos en categor√≠as' });
+                        }
+                      }
                       // 3. Flujo de Caja Pr√≥ximo (Timeline & Saldo Proyectado)
                       const currentDay = now.getDate();
                       const currentMonthShort = now.toLocaleString('es-ES', { month: 'short' });
@@ -7919,29 +8157,8 @@ export class DashboardComponent {
                         });
                       });
 
-                      // Datos de demostraci√≥n reales si no hay configurados
-                      if (rawEvents.length === 0) {
-                        rawEvents.push(
-                          { id: 'ev-1', day: Math.min(31, Math.max(2, currentDay)), dateStr: '2 Ago', label: 'Netflix', amount: 45000, type: 'expense', icon: 'üì∫' },
-                          { id: 'ev-2', day: Math.min(31, Math.max(5, currentDay + 2)), dateStr: '5 Ago', label: 'Tarjeta Visa', amount: 650000, type: 'expense', icon: 'üí≥' },
-                          { id: 'ev-3', day: Math.min(31, Math.max(8, currentDay + 5)), dateStr: '8 Ago', label: 'Internet', amount: 120000, type: 'expense', icon: 'üåê' },
-                          { id: 'ev-4', day: Math.min(31, Math.max(15, currentDay + 10)), dateStr: '15 Ago', label: 'Salario', amount: 4500000, type: 'income', icon: 'üí∞' }
-                        );
-                      } else {
-                        // Garantizar evento de salario/ingreso para proyecci√≥n realista
-                        const hasIncomeEv = rawEvents.some(e => e.type === 'income');
-                        if (!hasIncomeEv) {
-                          rawEvents.push({
-                            id: 'ev-salario',
-                            day: Math.min(31, Math.max(15, currentDay + 7)),
-                            dateStr: '15 Ago',
-                            label: 'Salario',
-                            amount: Math.max(ingresosMes, 4500000),
-                            type: 'income',
-                            icon: 'üí∞'
-                          });
-                        }
-                      }
+                      // Ordenar solo si existen eventos configurados
+                      // (Sin inyecci√≥n de datos de demostraci√≥n para nuevos usuarios)
 
                       // Ordenar por d√≠a
                       rawEvents.sort((a, b) => a.day - b.day);
@@ -7969,7 +8186,7 @@ export class DashboardComponent {
                           message: `Tu patrimonio cay√≥ ${Math.abs(pctPatrimonioVar)}% este mes.`,
                           icon: TrendingDown
                         });
-                      } else {
+                      } else if (pctPatrimonioVar > 0) {
                         smartAlertsList.push({
                           id: 'alt-patrimonio',
                           severity: 'success',
@@ -7977,31 +8194,49 @@ export class DashboardComponent {
                           message: `Tu patrimonio subi√≥ ${pctPatrimonioVar}% este mes.`,
                           icon: TrendingUp
                         });
+                      } else {
+                        smartAlertsList.push({
+                          id: 'alt-patrimonio',
+                          severity: 'info',
+                          title: 'Balance Patrimonial',
+                          message: 'Patrimonio inicial sin variaciones (0%).',
+                          icon: TrendingUp
+                        });
                       }
 
                       // Alerta 2: Inactividad
-                      let daysInactive = 14;
-                      if (transactions.length > 0 && transactions[0].date) {
-                        const lastDate = new Date(transactions[0].date);
-                        const diffMs = Math.abs(now.getTime() - lastDate.getTime());
-                        daysInactive = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-                      }
-                      if (daysInactive >= 3) {
-                        smartAlertsList.push({
-                          id: 'alt-inactividad',
-                          severity: 'warning',
-                          title: 'Inactividad de Registro',
-                          message: `Llevas ${daysInactive > 0 ? daysInactive : 14} d√≠as sin registrar movimientos.`,
-                          icon: Clock
-                        });
-                      } else {
+                      if (transactions.length === 0) {
                         smartAlertsList.push({
                           id: 'alt-inactividad',
                           severity: 'info',
-                          title: 'Registros al D√≠a',
-                          message: 'Movimientos contabilizados recientemente.',
-                          icon: CheckCircle2
+                          title: 'Sin Movimientos',
+                          message: 'A√∫n no registras movimientos este mes.',
+                          icon: Clock
                         });
+                      } else {
+                        let daysInactive = 0;
+                        if (transactions[0].date) {
+                          const lastDate = new Date(transactions[0].date);
+                          const diffMs = Math.abs(now.getTime() - lastDate.getTime());
+                          daysInactive = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+                        }
+                        if (daysInactive >= 3) {
+                          smartAlertsList.push({
+                            id: 'alt-inactividad',
+                            severity: 'warning',
+                            title: 'Inactividad de Registro',
+                            message: `Llevas ${daysInactive} d√≠as sin registrar movimientos.`,
+                            icon: Clock
+                          });
+                        } else {
+                          smartAlertsList.push({
+                            id: 'alt-inactividad',
+                            severity: 'info',
+                            title: 'Registros al D√≠a',
+                            message: 'Movimientos contabilizados recientemente.',
+                            icon: CheckCircle2
+                          });
+                        }
                       }
 
                       // Alerta 3: Pagos esta semana
@@ -8069,21 +8304,33 @@ export class DashboardComponent {
                                 <div className="bg-slate-950/40 border border-white/5 rounded-xl p-3 flex items-start gap-2.5">
                                   <span className="text-emerald-400 font-bold text-sm mt-0.5">‚Ä¢</span>
                                   <div className="text-slate-300">
-                                    Este mes gastaste <strong className="text-white">{Math.abs(pctGastosVar)}% {pctGastosVar <= 0 ? 'menos' : 'm√°s'}</strong> en total que el mes anterior.
+                                    {gastosMes > 0 || gastosPrev > 0 ? (
+                                      <>Este mes gastaste <strong className="text-white">{Math.abs(pctGastosVar)}% {pctGastosVar <= 0 ? 'menos' : 'm√°s'}</strong> en total que el mes anterior.</>
+                                    ) : (
+                                      <>A√∫n no registras egresos este mes (<strong className="text-white">0%</strong>).</>
+                                    )}
                                   </div>
                                 </div>
 
                                 <div className="bg-slate-950/40 border border-white/5 rounded-xl p-3 flex items-start gap-2.5">
                                   <span className="text-emerald-400 font-bold text-sm mt-0.5">‚Ä¢</span>
                                   <div className="text-slate-300">
-                                    Gastaste <strong className="text-white">{categoryHighlightPct}% {isReduction ? 'menos' : 'm√°s'}</strong> en <span className="capitalize">{categoryHighlight}</span> respecto al mes pasado.
+                                    {categoryHighlight ? (
+                                      <>Gastaste <strong className="text-white">{categoryHighlightPct}% {isReduction ? 'menos' : 'm√°s'}</strong> en <span className="capitalize">{categoryHighlight}</span> respecto al mes pasado.</>
+                                    ) : (
+                                      <>Sin variaciones registradas por categor√≠a (<strong className="text-white">0%</strong>).</>
+                                    )}
                                   </div>
                                 </div>
 
                                 <div className="bg-slate-950/40 border border-white/5 rounded-xl p-3 flex items-start gap-2.5 md:col-span-2">
                                   <span className="text-emerald-400 font-bold text-sm mt-0.5">‚Ä¢</span>
                                   <div className="text-slate-300">
-                                    Tus ingresos <strong className="text-emerald-400">{pctIngresosVar >= 0 ? 'aumentaron' : 'disminuyeron'} {Math.abs(pctIngresosVar)}%</strong> respecto al mes pasado.
+                                    {ingresosMes > 0 || ingresosPrev > 0 ? (
+                                      <>Tus ingresos <strong className="text-emerald-400">{pctIngresosVar >= 0 ? 'aumentaron' : 'disminuyeron'} {Math.abs(pctIngresosVar)}%</strong> respecto al mes pasado.</>
+                                    ) : (
+                                      <>Tus ingresos y movimientos se encuentran en <strong className="text-white">sh</strong>.</>
+                                    )}
                                   </div>
                                 </div>
                               </div>
@@ -8122,11 +8369,13 @@ export class DashboardComponent {
                                       {formatValue(patrimonioActual)}
                                     </span>
                                     <span className={`text-xs font-extrabold px-2.5 py-1 rounded-lg border flex items-center gap-1 ${
-                                      pctPatrimonioVar >= 0 
+                                      pctPatrimonioVar > 0 
                                         ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400' 
-                                        : 'bg-rose-500/10 border-rose-500/20 text-rose-400'
+                                        : pctPatrimonioVar < 0
+                                          ? 'bg-rose-500/10 border-rose-500/20 text-rose-400'
+                                          : 'bg-slate-500/10 border-slate-500/20 text-slate-400'
                                     }`}>
-                                      {pctPatrimonioVar >= 0 ? '‚ñ≤' : '‚ñº'} {Math.abs(pctPatrimonioVar)}% respecto al mes anterior
+                                      {pctPatrimonioVar > 0 ? '‚ñ≤' : pctPatrimonioVar < 0 ? '‚ñº' : '‚Ä¢'} {Math.abs(pctPatrimonioVar)}% respecto al mes anterior
                                     </span>
                                   </div>
                                 </div>
@@ -8236,19 +8485,25 @@ export class DashboardComponent {
                                     <span className="font-bold text-white">{formatValue(disponible)}</span>
                                   </div>
 
-                                  {rawEvents.map((ev) => (
-                                    <div key={ev.id} className="relative flex items-center justify-between text-xs bg-slate-950/30 p-2.5 rounded-xl border border-white/5 hover:border-white/10 transition-all">
-                                      <div className="absolute -left-[23px] top-3.5 w-2.5 h-2.5 bg-slate-600 rounded-full border border-slate-900" />
-                                      <div className="flex items-center gap-2.5">
-                                        <span className="font-bold text-slate-300 min-w-[45px] text-[11px]">{ev.dateStr}</span>
-                                        <span className="text-base">{ev.icon}</span>
-                                        <span className="font-semibold text-white">{ev.label}</span>
-                                      </div>
-                                      <span className={`font-extrabold ${ev.type === 'income' ? 'text-emerald-400' : 'text-rose-400'}`}>
-                                        {ev.type === 'income' ? '+' : '-'} {formatValue(ev.amount)}
-                                      </span>
+                                  {rawEvents.length === 0 ? (
+                                    <div className="py-4 text-center text-xs text-slate-500">
+                                      No hay pagos o cobros programados para este per√≠odo.
                                     </div>
-                                  ))}
+                                  ) : (
+                                    rawEvents.map((ev) => (
+                                      <div key={ev.id} className="relative flex items-center justify-between text-xs bg-slate-950/30 p-2.5 rounded-xl border border-white/5 hover:border-white/10 transition-all">
+                                        <div className="absolute -left-[23px] top-3.5 w-2.5 h-2.5 bg-slate-600 rounded-full border border-slate-900" />
+                                        <div className="flex items-center gap-2.5">
+                                          <span className="font-bold text-slate-300 min-w-[45px] text-[11px]">{ev.dateStr}</span>
+                                          <span className="text-base">{ev.icon}</span>
+                                          <span className="font-semibold text-white">{ev.label}</span>
+                                        </div>
+                                        <span className={`font-extrabold ${ev.type === 'income' ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                          {ev.type === 'income' ? '+' : '-'} {formatValue(ev.amount)}
+                                        </span>
+                                      </div>
+                                    ))
+                                  )}
                                 </div>
 
                                 {/* Saldo Proyectado */}
@@ -8741,7 +8996,7 @@ export class DashboardComponent {
                                            </span>
                                          ) : null}
                                          <span className="text-[9px] font-mono text-slate-400 tracking-wider uppercase">
-                                           {acc.subtipo === 'ahorros' ? 'üè¶ Ahorros' : acc.subtipo === 'disponible' ? 'üíµ Disponible' : 'üí≥ Deuda / Pasivo'}
+                                           {isCreditCardAccount(acc) ? 'üí≥ Tarjeta de Cr√©dito' : acc.subtipo === 'ahorros' ? 'üè¶ Ahorros' : acc.subtipo === 'disponible' ? 'üíµ Disponible' : 'üí≥ Deuda / Pasivo'}
                                          </span>
                                        </div>
                                      </div>
@@ -8779,19 +9034,89 @@ export class DashboardComponent {
                                    </div>
                                  )}
 
-                                 <div className="flex justify-between items-end border-t border-white/5 pt-2 mt-1">
-                                   <div>
-                                     <span className="text-[9px] font-mono text-slate-500 uppercase block leading-none">Saldo Actual</span>
-                                     <span className={`text-xl font-extrabold block mt-1 ${acc.tipo === 'credito' ? 'text-white' : 'text-rose-400'}`}>
-                                       ${acc.saldo.toLocaleString('es-ES', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
-                                     </span>
-                                   </div>
+                                 {isCreditCardAccount(acc) ? (
+                                   (() => {
+                                     const m = getCreditCardMetrics(acc);
+                                     return (
+                                       <div className="flex flex-col gap-2 border-t border-white/5 pt-2 mt-1">
+                                         <div className="flex justify-between items-center text-[10px]">
+                                           <span className="text-slate-400">Cupo Total:</span>
+                                           <span className="text-white font-mono font-bold">${m.creditLimit.toLocaleString('es-CO')}</span>
+                                         </div>
+                                         <div className="flex justify-between items-center text-[10px]">
+                                           <span className="text-slate-400">Cupo Disponible:</span>
+                                           <span className="text-emerald-400 font-mono font-bold">${m.availableCredit.toLocaleString('es-CO')}</span>
+                                         </div>
+                                         <div className="flex justify-between items-center text-[10px]">
+                                           <span className="text-slate-400">Deuda Actual:</span>
+                                           <span className="text-rose-400 font-mono font-bold">${m.usedCredit.toLocaleString('es-CO')}</span>
+                                         </div>
+                                         <div className="flex flex-col gap-1 mt-0.5">
+                                           <div className="flex justify-between text-[9px] text-slate-400">
+                                             <span>Utilizaci√≥n:</span>
+                                             <span className={`font-mono font-bold ${m.usedPercentage > 80 ? 'text-rose-400' : m.usedPercentage > 50 ? 'text-amber-400' : 'text-emerald-400'}`}>
+                                               {m.usedPercentage}%
+                                             </span>
+                                           </div>
+                                           <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
+                                             <div 
+                                               className={`h-full transition-all ${m.usedPercentage > 80 ? 'bg-rose-500' : m.usedPercentage > 50 ? 'bg-amber-500' : 'bg-emerald-500'}`} 
+                                               style={{ width: `${m.usedPercentage}%` }}
+                                             />
+                                           </div>
+                                         </div>
+                                       </div>
+                                     );
+                                   })()
+                                 ) : isLoanAccount(acc) ? (
+                                   (() => {
+                                     const lm = getLoanMetrics(acc);
+                                     return (
+                                       <div className="flex flex-col gap-2 border-t border-white/5 pt-2 mt-1">
+                                         <div className="flex justify-between items-center text-[10px]">
+                                           <span className="text-slate-400">Valor Original:</span>
+                                           <span className="text-white font-mono font-bold">${lm.originalDebt.toLocaleString('es-CO')}</span>
+                                         </div>
+                                         <div className="flex justify-between items-center text-[10px]">
+                                           <span className="text-slate-400">Valor Pagado:</span>
+                                           <span className="text-emerald-400 font-mono font-bold">${lm.paidAmount.toLocaleString('es-CO')}</span>
+                                         </div>
+                                         <div className="flex justify-between items-center text-[10px]">
+                                           <span className="text-slate-400">Saldo Pendiente:</span>
+                                           <span className="text-rose-400 font-mono font-bold">${lm.outstandingBalance.toLocaleString('es-CO')}</span>
+                                         </div>
+                                         <div className="flex flex-col gap-1 mt-0.5">
+                                           <div className="flex justify-between text-[9px] text-slate-400">
+                                             <span>Progreso de Pago:</span>
+                                             <span className="font-mono font-bold text-emerald-400">
+                                               {lm.paidPercentage}%
+                                             </span>
+                                           </div>
+                                           <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
+                                             <div 
+                                               className="h-full bg-emerald-500 transition-all" 
+                                               style={{ width: `${lm.paidPercentage}%` }}
+                                             />
+                                           </div>
+                                         </div>
+                                       </div>
+                                     );
+                                   })()
+                                 ) : (
+                                   <div className="flex justify-between items-end border-t border-white/5 pt-2 mt-1">
+                                     <div>
+                                       <span className="text-[9px] font-mono text-slate-500 uppercase block leading-none">Saldo Actual</span>
+                                       <span className={`text-xl font-extrabold block mt-1 ${acc.tipo === 'credito' ? 'text-white' : 'text-rose-400'}`}>
+                                         ${acc.saldo.toLocaleString('es-CO', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                                       </span>
+                                     </div>
 
-                                   <div className="text-right font-mono text-[9px] text-slate-400 flex flex-col gap-0.5">
-                                     <span className="text-emerald-400 leading-none">+{monthIn.toLocaleString('es-ES', { maximumFractionDigits: 0 })} IN</span>
-                                     <span className="text-red-400 leading-none">-${monthOut.toLocaleString('es-ES', { maximumFractionDigits: 0 })} OUT</span>
+                                     <div className="text-right font-mono text-[9px] text-slate-400 flex flex-col gap-0.5">
+                                       <span className="text-emerald-400 leading-none">+{monthIn.toLocaleString('es-CO', { maximumFractionDigits: 0 })} IN</span>
+                                       <span className="text-red-400 leading-none">-${monthOut.toLocaleString('es-CO', { maximumFractionDigits: 0 })} OUT</span>
+                                     </div>
                                    </div>
-                                 </div>
+                                 )}
                                </div>
                              );
                            })
@@ -8926,26 +9251,132 @@ export class DashboardComponent {
                                 </div>
                               )}
 
-                              {/* Balance L√≠quido */}
-                              <div className="flex justify-between items-end border-t border-white/5 pt-3">
-                                <div>
-                                  <span className="text-[9px] text-slate-400 block uppercase font-semibold">Balance L√≠quido Actual</span>
-                                  <span className={`text-2xl font-black ${selectedAcc.tipo === 'credito' ? 'text-white' : 'text-rose-400'}`}>
-                                    ${selectedAcc.saldo.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              {/* Balance o M√©tricas de Tarjeta */}
+                              {isCreditCardAccount(selectedAcc) ? (
+                                (() => {
+                                  const m = getCreditCardMetrics(selectedAcc);
+                                  return (
+                                    <div className="flex flex-col gap-3 border-t border-white/5 pt-3">
+                                      <div className="flex justify-between items-center">
+                                        <span className="text-[10px] font-mono text-emerald-400 uppercase tracking-wider font-bold flex items-center gap-1.5">
+                                          <CreditCard className="w-3.5 h-3.5" />
+                                          M√©tricas de Tarjeta de Cr√©dito
+                                        </span>
+                                        <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase border bg-purple-500/10 text-purple-300 border-purple-500/20">
+                                          Tarjeta de Cr√©dito
+                                        </span>
+                                      </div>
+
+                                      <div className="grid grid-cols-3 gap-2 bg-slate-950/60 p-3 rounded-xl border border-white/5">
+                                        <div>
+                                          <span className="text-[9px] text-slate-400 uppercase block font-mono">Cupo Total</span>
+                                          <span className="text-sm font-black text-white font-mono">${m.creditLimit.toLocaleString('es-CO')}</span>
+                                        </div>
+                                        <div>
+                                          <span className="text-[9px] text-slate-400 uppercase block font-mono">Deuda Actual</span>
+                                          <span className="text-sm font-black text-rose-400 font-mono">${m.usedCredit.toLocaleString('es-CO')}</span>
+                                        </div>
+                                        <div>
+                                          <span className="text-[9px] text-slate-400 uppercase block font-mono">Cupo Disponible</span>
+                                          <span className="text-sm font-black text-emerald-400 font-mono">${m.availableCredit.toLocaleString('es-CO')}</span>
+                                        </div>
+                                      </div>
+
+                                      <div className="flex flex-col gap-1">
+                                        <div className="flex justify-between items-center text-xs text-slate-400">
+                                          <span>Porcentaje de Utilizaci√≥n del Cupo:</span>
+                                          <span className={`font-mono font-bold ${m.usedPercentage > 80 ? 'text-rose-400' : m.usedPercentage > 50 ? 'text-amber-400' : 'text-emerald-400'}`}>
+                                            {m.usedPercentage}%
+                                          </span>
+                                        </div>
+                                        <div className="w-full h-2 bg-white/10 rounded-full overflow-hidden">
+                                          <div 
+                                            className={`h-full transition-all ${m.usedPercentage > 80 ? 'bg-rose-500' : m.usedPercentage > 50 ? 'bg-amber-500' : 'bg-emerald-500'}`} 
+                                            style={{ width: `${m.usedPercentage}%` }}
+                                          />
+                                        </div>
+                                      </div>
+                                    </div>
+                                  );
+                                })()
+                              ) : isLoanAccount(selectedAcc) ? (
+                                (() => {
+                                  const lm = getLoanMetrics(selectedAcc);
+                                  return (
+                                    <div className="flex flex-col gap-3 border-t border-white/5 pt-3">
+                                      <div className="flex justify-between items-center">
+                                        <span className="text-[10px] font-mono text-amber-400 uppercase tracking-wider font-bold flex items-center gap-1.5">
+                                          <Landmark className="w-3.5 h-3.5" />
+                                          M√©tricas de Deuda / Pr√©stamo
+                                        </span>
+                                        <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase border bg-amber-500/10 text-amber-300 border-amber-500/20">
+                                          Deuda / Pr√©stamo
+                                        </span>
+                                      </div>
+
+                                      <div className="grid grid-cols-3 gap-2 bg-slate-950/60 p-3 rounded-xl border border-white/5">
+                                        <div>
+                                          <span className="text-[9px] text-slate-400 uppercase block font-mono">Valor Original</span>
+                                          <span className="text-sm font-black text-white font-mono">${lm.originalDebt.toLocaleString('es-CO')}</span>
+                                        </div>
+                                        <div>
+                                          <span className="text-[9px] text-slate-400 uppercase block font-mono">Valor Pagado</span>
+                                          <span className="text-sm font-black text-emerald-400 font-mono">${lm.paidAmount.toLocaleString('es-CO')}</span>
+                                        </div>
+                                        <div>
+                                          <span className="text-[9px] text-slate-400 uppercase block font-mono">Saldo Pendiente</span>
+                                          <span className="text-sm font-black text-rose-400 font-mono">${lm.outstandingBalance.toLocaleString('es-CO')}</span>
+                                        </div>
+                                      </div>
+
+                                      <div className="flex flex-col gap-1">
+                                        <div className="flex justify-between items-center text-xs text-slate-400">
+                                          <span>Porcentaje Pagado de la Deuda:</span>
+                                          <span className="font-mono font-bold text-emerald-400">
+                                            {lm.paidPercentage}%
+                                          </span>
+                                        </div>
+                                        <div className="w-full h-2 bg-white/10 rounded-full overflow-hidden">
+                                          <div 
+                                            className="h-full bg-emerald-500 transition-all" 
+                                            style={{ width: `${lm.paidPercentage}%` }}
+                                          />
+                                        </div>
+                                      </div>
+                                    </div>
+                                  );
+                                })()
+                              ) : (
+                                <div className="flex justify-between items-end border-t border-white/5 pt-3">
+                                  <div>
+                                    <span className="text-[9px] text-slate-400 block uppercase font-semibold">Balance L√≠quido Actual</span>
+                                    <span className={`text-2xl font-black ${selectedAcc.tipo === 'credito' ? 'text-white' : 'text-rose-400'}`}>
+                                      ${selectedAcc.saldo.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </span>
+                                  </div>
+                                  <span className={`text-[10px] font-bold px-3 py-1 rounded-full uppercase border ${selectedAcc.tipo === 'credito' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : 'bg-red-500/10 text-red-400 border-red-500/20'}`}>
+                                    {selectedAcc.tipo === 'credito' ? 'Activo' : 'Tarjeta / Pasivo'}
                                   </span>
                                 </div>
-                                <span className={`text-[10px] font-bold px-3 py-1 rounded-full uppercase border ${selectedAcc.tipo === 'credito' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : 'bg-red-500/10 text-red-400 border-red-500/20'}`}>
-                                  {selectedAcc.tipo === 'credito' ? 'Activo' : 'Tarjeta / Pasivo'}
-                                </span>
-                              </div>
+                              )}
 
-                              <button
-                                onClick={() => setShowAddAccountTxModal(true)}
-                                className="w-full bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-slate-950 font-extrabold text-xs py-2.5 rounded-xl shadow-lg flex items-center justify-center gap-2 transition-all cursor-pointer"
-                              >
-                                <Plus className="w-4 h-4 stroke-[3]" />
-                                Registrar Transacci√≥n Directa
-                              </button>
+                              <div className="flex gap-2">
+                                <button
+                                  onClick={() => setShowAddAccountTxModal(true)}
+                                  className="flex-1 bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-slate-950 font-extrabold text-xs py-2.5 rounded-xl shadow-lg flex items-center justify-center gap-2 transition-all cursor-pointer"
+                                >
+                                  <Plus className="w-4 h-4 stroke-[3]" />
+                                  Registrar Transacci√≥n Directa
+                                </button>
+                                <button
+                                  onClick={() => handleRecalculateAccountBalance(selectedAcc.id)}
+                                  className="bg-white/5 hover:bg-white/10 active:scale-[0.98] text-slate-300 hover:text-white font-bold text-xs px-3.5 py-2.5 rounded-xl border border-white/10 flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                                  title="Recalcular el saldo real de esta cuenta a partir de sus movimientos"
+                                >
+                                  <RefreshCw className="w-3.5 h-3.5 text-yellow-400" />
+                                  <span className="hidden sm:inline">Recalcular Saldo</span>
+                                </button>
+                              </div>
                             </div>
 
                             {/* HISTORIAL DE SALDO (Hoy, Hace 30 d√≠as, Hace 6 meses) */}
@@ -9401,17 +9832,23 @@ export class DashboardComponent {
                           <span className="text-[9px] text-slate-500">Haz clic para precargar</span>
                         </div>
                         <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-thin">
-                          {quickFavorites.map(fav => (
-                            <button
-                              key={fav.id}
-                              onClick={() => handleApplyFavorite(fav)}
-                              className="px-3 py-1.5 bg-white/5 hover:bg-amber-500/10 border border-white/10 hover:border-amber-500/30 rounded-xl text-xs font-semibold text-slate-200 hover:text-amber-300 transition-all cursor-pointer flex items-center gap-1.5 shrink-0"
-                            >
-                              <span>{fav.emoji}</span>
-                              <span>{fav.title}</span>
-                              <span className="text-[10px] text-amber-400 font-mono font-bold">${fav.amount.toLocaleString('es-ES')}</span>
-                            </button>
-                          ))}
+                          {quickFavorites.length === 0 ? (
+                            <span className="text-[10px] text-slate-500 py-0.5 italic">
+                              No tienes favoritos guardados. Al registrar un movimiento, activa "Guardar en favoritos" para tener accesos en 1-clic.
+                            </span>
+                          ) : (
+                            quickFavorites.map(fav => (
+                              <button
+                                key={fav.id}
+                                onClick={() => handleApplyFavorite(fav)}
+                                className="px-3 py-1.5 bg-white/5 hover:bg-amber-500/10 border border-white/10 hover:border-amber-500/30 rounded-xl text-xs font-semibold text-slate-200 hover:text-amber-300 transition-all cursor-pointer flex items-center gap-1.5 shrink-0"
+                              >
+                                <span>{fav.emoji}</span>
+                                <span>{fav.title}</span>
+                                <span className="text-[10px] text-amber-400 font-mono font-bold">${fav.amount.toLocaleString('es-ES')}</span>
+                              </button>
+                            ))
+                          )}
                         </div>
                       </div>
 
@@ -9698,5599 +10135,189 @@ export class DashboardComponent {
                                             <div className="absolute left-2.5 top-1.5 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-slate-900 shadow-sm shadow-emerald-500/50"></div>
 
                                             {/* Encabezado del D√≠a */}
-                                            <div className="flex items-center justify-between bg-slate-900/60 border border-white/5 px-3.5 py-1.5 rounded-xl">
-                                              <span className="text-xs font-bold text-white capitalize flex items-center gap-2">
-                                                <span>üìÖ</span>
-                                                <span>{label}</span>
-                                                <span className="text-[10px] text-slate-500 font-normal">({itemsArray.length} mov)</span>
-                                              </span>
-                                              <span className={`text-xs font-black font-mono ${daySum >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                                                {daySum >= 0 ? '+' : ''}${daySum.toLocaleString('es-ES', { minimumFractionDigits: 2 })}
-                                              </span>
-                                            </div>
-
-                                            {/* Lista de Tarjetas de Movimientos para este D√≠a */}
-                                            <div className="flex flex-col gap-2">
-                                              {itemsArray.map(tx => {
-                                                const txAccId = (tx as any).accountId || (tx as any).cuentaId;
-                                                const matchedAcc = accounts.find(a => a.id === txAccId);
-                                                const details = getCategoryDetails(tx.category || (tx as any).categoria);
-                                                const isInc = tx.type === 'income' || tx.tipo === 'ingreso';
-                                                const status = (tx as any).reconciliationStatus || 'conciliado';
-
-                                                return (
-                                                  <div
-                                                    key={tx.id}
-                                                    className="bg-slate-950/40 border border-white/10 hover:border-white/20 rounded-2xl p-3.5 transition-all flex flex-col gap-2.5 relative group"
-                                                  >
-                                                    <div className="flex items-start justify-between gap-2">
-                                                      <div className="flex items-start gap-2.5">
-                                                        <div className={`p-2.5 rounded-xl border text-lg shrink-0 ${details.bgCol}`}>
-                                                          {details.emoji}
-                                                        </div>
-                                                        <div>
-                                                          <h5 className="font-extrabold text-white text-xs">
-                                                            {tx.description || details.name}
-                                                          </h5>
-                                                          <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                                                            <span className="text-[10px] text-slate-400">
-                                                              {matchedAcc ? (matchedAcc.alias || matchedAcc.nombre) : 'Cuenta Principal'}
-                                                            </span>
-                                                            <span className="text-slate-600">‚Ä¢</span>
-                                                            <span className="text-[10px] text-slate-400">{details.name}</span>
-
-                                                            {/* Status Badge */}
-                                                            <button
-                                                              onClick={() => handleToggleReconciliation(tx.id, status)}
-                                                              className={`text-[8px] font-bold px-1.5 py-0.5 rounded border transition-all cursor-pointer ${
-                                                                status === 'conciliado' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' :
-                                                                status === 'pendiente' ? 'bg-amber-500/10 text-amber-400 border-amber-500/20' :
-                                                                'bg-rose-500/10 text-rose-400 border-rose-500/20 line-through'
-                                                              }`}
-                                                            >
-                                                              {status === 'conciliado' ? '‚úîÔ∏è Conciliado' : status === 'pendiente' ? 'üü° Pendiente' : 'üö´ Anulado'}
-                                                            </button>
-                                                          </div>
-                                                        </div>
-                                                      </div>
-
-                                                      <div className="text-right shrink-0">
-                                                        <span className={`text-sm font-black ${isInc ? 'text-emerald-400' : 'text-red-400'}`}>
-                                                          {isInc ? '+' : '-'}${tx.amount.toLocaleString('es-ES', { minimumFractionDigits: 2 })}
-                                                        </span>
-                                                        <div className="flex items-center justify-end gap-1 mt-1">
-                                                          {/* Bot√≥n Duplicar Movimiento */}
-                                                          <button
-                                                            onClick={() => handleDuplicateTx(tx)}
-                                                            className="p-1 text-slate-400 hover:text-emerald-400 hover:bg-emerald-500/10 rounded-lg text-[9px] font-bold border border-white/5 transition-all cursor-pointer flex items-center gap-1"
-                                                            title="Copiar -> Modificar monto -> Guardar"
-                                                          >
-                                                            <Copy className="w-3 h-3" />
-                                                            <span className="hidden sm:inline">Duplicar</span>
-                                                          </button>
-
-                                                          <button
-                                                            onClick={() => handleDeleteTransaction(tx.id)}
-                                                            className="p-1 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-all cursor-pointer"
-                                                            title="Eliminar movimiento"
-                                                          >
-                                                            <Trash2 className="w-3 h-3" />
-                                                          </button>
-                                                        </div>
-                                                      </div>
-                                                    </div>
-
-                                                    {/* Desglose de Movimiento Dividido */}
-                                                    {tx.isSplit && tx.splits && tx.splits.length > 0 && (
-                                                      <div className="bg-slate-900/80 p-2.5 rounded-xl border border-white/5 flex flex-col gap-1 mt-1">
-                                                        <span className="text-[9px] font-bold text-amber-400 uppercase tracking-wider flex items-center gap-1">
-                                                          <Split className="w-3 h-3" />
-                                                          Movimiento Dividido:
-                                                        </span>
-                                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mt-0.5">
-                                                          {tx.splits.map((s, i) => (
-                                                            <div key={i} className="flex items-center justify-between bg-slate-950/60 px-2 py-1 rounded-lg text-[10px] border border-white/5">
-                                                              <span className="text-slate-300">{s.category} {s.description ? `(${s.description})` : ''}</span>
-                                                              <span className="font-bold text-slate-200 font-mono">${s.amount.toLocaleString('es-ES')}</span>
-                                                            </div>
-                                                          ))}
-                                                        </div>
-                                                      </div>
-                                                    )}
-
-                                                    {/* Badges de Ubicaci√≥n & Etiquetas */}
-                                                    <div className="flex items-center gap-1.5 flex-wrap text-[9px]">
-                                                      {(tx.locationName || tx.locationCity) && (
-                                                        <span className="bg-rose-500/10 text-rose-300 border border-rose-500/20 px-2 py-0.5 rounded-lg font-bold flex items-center gap-1">
-                                                          <MapPin className="w-2.5 h-2.5" />
-                                                          <span>{[tx.locationName, tx.locationCity].filter(Boolean).join(', ')}</span>
-                                                        </span>
-                                                      )}
-
-                                                      {tx.tags && tx.tags.map(tag => (
-                                                        <span key={tag} className="bg-blue-500/10 text-blue-300 border border-blue-500/20 px-2 py-0.5 rounded-lg font-bold">
-                                                          {tag}
-                                                        </span>
-                                                      ))}
-
-                                                      {(tx.attachmentsList?.length || tx.attachment) && (
-                                                        <button
-                                                          type="button"
-                                                          onClick={() => setFullscreenImage(tx.attachmentsList?.[0]?.url || tx.attachment || null)}
-                                                          className="bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-2 py-0.5 rounded-lg font-bold flex items-center gap-1 hover:bg-emerald-500/20 cursor-pointer"
-                                                        >
-                                                          <Paperclip className="w-2.5 h-2.5" />
-                                                          <span>{tx.attachmentsList?.length ? `${tx.attachmentsList.length} Adjunto(s)` : 'Ver Factura'}</span>
-                                                        </button>
-                                                      )}
-                                                    </div>
-                                                  </div>
-                                                );
-                                              })}
-                                            </div>
-                                          </div>
-                                        );
-                                      });
-                                  })()}
-                                </div>
-                              )}
-                            </div>
-                          )}
-
-                          {/* 2. VISTA: TABLA COMPACTA */}
-                          {txViewMode === 'table' && (
-                            <div className="bg-white/5 border border-white/10 rounded-2xl p-5 shadow-xl flex flex-col gap-4">
-                              <div className="flex justify-between items-center border-b border-white/5 pb-2">
-                                <h4 className="font-bold text-white text-xs tracking-wider uppercase">Resultados de la B√∫squeda</h4>
-                                <span className="text-[10px] font-mono text-slate-500">{matched.length} registros</span>
-                              </div>
-
-                              {matched.length === 0 ? (
-                                <div className="py-12 text-center text-xs text-slate-500 flex flex-col items-center gap-1.5 justify-center">
-                                  <Search className="w-6 h-6 text-slate-700" />
-                                  <span>No se encontraron transacciones que coincidan con los filtros seleccionados.</span>
-                                </div>
-                              ) : (
-                                <div className="overflow-x-auto">
-                                  <table className="w-full text-left text-xs font-normal border-collapse">
-                                    <thead>
-                                      <tr className="border-b border-white/5 text-slate-400 font-bold uppercase tracking-wider text-[10px]">
-                                        <th className="py-2.5">Fecha</th>
-                                        <th className="py-2.5">Descripci√≥n</th>
-                                        <th className="py-2.5">Cuenta</th>
-                                        <th className="py-2.5">Categor√≠a & Tags</th>
-                                        <th className="py-2.5 text-center">Conciliaci√≥n</th>
-                                        <th className="py-2.5 text-center">Adjuntos</th>
-                                        <th className="py-2.5 text-right">Monto</th>
-                                        <th className="py-2.5 text-center">Acciones</th>
-                                      </tr>
-                                    </thead>
-                                    <tbody>
-                                      {matched.map((tx) => {
-                                        const txAccId = (tx as any).accountId || (tx as any).cuentaId;
-                                        const matchedAcc = accounts.find(a => a.id === txAccId);
-                                        const hasAttachment = tx.attachment || tx.adjunto || (tx.attachmentsList && tx.attachmentsList.length > 0);
-                                        const status = (tx as any).reconciliationStatus || 'conciliado';
-
-                                        return (
-                                          <tr key={tx.id} className="border-b border-white/5 hover:bg-white/5 transition-all">
-                                            <td className="py-3 font-mono text-[11px] text-slate-400">
-                                              {tx.date ? tx.date.split('T')[0] : 'Sin fecha'}
-                                            </td>
-                                            <td className="py-3 font-semibold text-white max-w-[200px]">
-                                              <div>{tx.description}</div>
-                                              {tx.locationName && (
-                                                <span className="text-[9px] text-rose-300 block font-normal">üìç {tx.locationName}</span>
-                                              )}
-                                            </td>
-                                            <td className="py-3">
-                                              {matchedAcc ? (
-                                                <span className="px-2 py-0.5 bg-white/5 border border-white/10 rounded-lg font-bold text-[10px] text-slate-300">
-                                                  {matchedAcc.alias || matchedAcc.nombre}
-                                                </span>
-                                              ) : (
-                                                <span className="text-slate-500 italic text-[10px]">General</span>
-                                              )}
-                                            </td>
-                                            <td className="py-3 text-slate-400">
-                                              {(() => {
-                                                const details = getCategoryDetails(tx.category || (tx as any).categoria);
-                                                return (
-                                                  <div className="flex flex-col gap-1 items-start">
-                                                    <span className={`px-2 py-0.5 rounded-md font-medium text-[10px] border inline-flex items-center gap-1 ${details.bgCol}`}>
-                                                      <span>{details.emoji}</span>
-                                                      <span>{details.name}</span>
-                                                    </span>
-                                                    {tx.tags && tx.tags.length > 0 && (
-                                                      <div className="flex gap-1">
-                                                        {tx.tags.map(tag => (
-                                                          <span key={tag} className="text-[8px] text-blue-300 font-bold">{tag}</span>
-                                                        ))}
-                                                      </div>
-                                                    )}
-                                                  </div>
-                                                );
-                                              })()}
-                                            </td>
-                                            <td className="py-3 text-center">
-                                              <button
-                                                onClick={() => handleToggleReconciliation(tx.id, status)}
-                                                className={`text-[9px] font-bold px-2 py-0.5 rounded-lg border transition-all cursor-pointer ${
-                                                  status === 'conciliado' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' :
-                                                  status === 'pendiente' ? 'bg-amber-500/10 text-amber-400 border-amber-500/20' :
-                                                  'bg-rose-500/10 text-rose-400 border-rose-500/20 line-through'
-                                                }`}
-                                              >
-                                                {status === 'conciliado' ? '‚úîÔ∏è Conciliado' : status === 'pendiente' ? 'üü° Pendiente' : 'üö´ Anulado'}
-                                              </button>
-                                            </td>
-                                            <td className="py-3 text-center">
-                                              {hasAttachment ? (
-                                                <button
-                                                  onClick={() => setFullscreenImage(tx.attachmentsList?.[0]?.url || tx.attachment || tx.adjunto || null)}
-                                                  className="p-1 px-2 bg-emerald-500/10 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/20 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer transition-all"
-                                                >
-                                                  <Paperclip className="w-3 h-3" />
-                                                  <span>Factura</span>
-                                                </button>
-                                              ) : (
-                                                <span className="text-slate-600 text-[10px] font-mono">-</span>
-                                              )}
-                                            </td>
-                                            <td className={`py-3 text-right font-bold text-[13px] ${tx.type === 'income' || tx.tipo === 'ingreso' ? 'text-emerald-400' : 'text-red-400'}`}>
-                                              {tx.type === 'income' || tx.tipo === 'ingreso' ? '+' : '-'}${tx.amount.toLocaleString('es-ES', { minimumFractionDigits: 2 })}
-                                            </td>
-                                            <td className="py-3 text-center">
-                                              <div className="flex items-center justify-center gap-1">
-                                                <button
-                                                  onClick={() => handleDuplicateTx(tx)}
-                                                  className="p-1 text-slate-400 hover:text-emerald-400 hover:bg-emerald-500/10 rounded-lg transition-all cursor-pointer"
-                                                  title="Duplicar movimiento"
-                                                >
-                                                  <Copy className="w-3.5 h-3.5" />
-                                                </button>
-                                                <button 
-                                                  onClick={() => handleDeleteTransaction(tx.id)}
-                                                  className="p-1 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-all cursor-pointer"
-                                                  title="Eliminar"
-                                                >
-                                                  <Trash2 className="w-3.5 h-3.5" />
-                                                </button>
-                                              </div>
-                                            </td>
-                                          </tr>
-                                        );
-                                      })}
-                                    </tbody>
-                                  </table>
-                                </div>
-                              )}
-                            </div>
-                          )}
-
-                          {/* 3. VISTA: MAPA DE GASTOS */}
-                          {txViewMode === 'map' && (
-                            <div className="bg-white/5 border border-white/10 rounded-2xl p-5 shadow-xl flex flex-col gap-5">
-                              <div className="flex justify-between items-center border-b border-white/5 pb-3">
-                                <h4 className="font-bold text-white text-xs tracking-wider uppercase flex items-center gap-2">
-                                  <MapPin className="w-4 h-4 text-rose-400" />
-                                  <span>Mapa & Gastos Geolocalizados</span>
-                                </h4>
-                                <span className="text-[10px] font-mono text-slate-400">Distribuci√≥n por ciudad / lugar</span>
-                              </div>
-
-                              {(() => {
-                                const locationGroups = matched.reduce((acc, tx) => {
-                                  const locName = tx.locationName || tx.locationCity || 'Sin Ubicaci√≥n Espec√≠fica';
-                                  if (!acc[locName]) acc[locName] = { total: 0, items: [] };
-                                  acc[locName].total += tx.amount;
-                                  acc[locName].items.push(tx);
-                                  return acc;
-                                }, {} as Record<string, { total: number, items: Transaction[] }>);
-
-                                const totalExpenseAll = matched.reduce((s, t) => s + t.amount, 0) || 1;
-
-                                return (
-                                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                                    {Object.entries(locationGroups).map(([locName, group]: [string, any]) => {
-                                      const pct = Math.round((group.total / totalExpenseAll) * 100);
-                                      return (
-                                        <div key={locName} className="bg-slate-950/60 border border-white/10 rounded-2xl p-4 flex flex-col gap-3 relative overflow-hidden">
-                                          <div className="flex justify-between items-start">
-                                            <div>
-                                              <span className="text-xs font-black text-white flex items-center gap-1.5">
-                                                <MapPin className="w-3.5 h-3.5 text-rose-400" />
-                                                {locName}
-                                              </span>
-                                              <span className="text-[10px] text-slate-400 block mt-0.5">{group.items.length} registro(s)</span>
-                                            </div>
-                                            <span className="text-xs font-black text-emerald-400 font-mono">
-                                              ${group.total.toLocaleString('es-ES')}
-                                            </span>
-                                          </div>
-
-                                          {/* Barra de Proporci√≥n */}
-                                          <div>
-                                            <div className="flex justify-between text-[9px] text-slate-400 mb-1">
-                                              <span>Participaci√≥n de Gastos</span>
-                                              <span className="font-bold text-slate-200">{pct}%</span>
-                                            </div>
-                                            <div className="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden">
-                                              <div className="h-full bg-rose-500 rounded-full" style={{ width: `${pct}%` }}></div>
-                                            </div>
-                                          </div>
-
-                                          {/* Muestra de gastos en este lugar */}
-                                          <div className="border-t border-white/5 pt-2 flex flex-col gap-1.5">
-                                            {group.items.slice(0, 3).map(tx => (
-                                              <div key={tx.id} className="flex justify-between items-center text-[10px]">
-                                                <span className="text-slate-300 truncate">{tx.description || tx.category}</span>
-                                                <span className="font-mono text-slate-400 font-bold">${tx.amount.toLocaleString('es-ES')}</span>
-                                              </div>
-                                            ))}
-                                          </div>
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                );
-                              })()}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })()}
-                  </motion.div>
-                )}
-
-                {/* 4. M√ìDULO: USUARIO */}
-                {activeModule === 'usuario' && (
-                  <motion.div
-                    key="module-usuario"
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -10 }}
-                    transition={{ duration: 0.15 }}
-                    className="grid grid-cols-1 lg:grid-cols-12 gap-6"
-                  >
-                    {/* TARJETA DE PERFIL (IZQUIERDA) */}
-                    <div className="lg:col-span-5 flex flex-col gap-4">
-                      <div className="bg-white/5 border border-white/10 rounded-2xl p-6 shadow-xl flex flex-col items-center text-center gap-4 relative overflow-hidden">
-                        <div className="absolute top-[-10%] right-[-10%] w-[120px] h-[120px] bg-emerald-500/5 rounded-full blur-2xl pointer-events-none"></div>
-                        
-                        <div className="w-20 h-20 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center font-black text-3xl border-2 border-emerald-500/20 relative shadow-inner">
-                          {currentUser.email?.charAt(0).toUpperCase()}
-                          <span className="absolute bottom-1 right-1 w-4 h-4 bg-emerald-500 rounded-full border-2 border-slate-900 animate-pulse"></span>
-                        </div>
-
-                        <div>
-                          <h3 className="font-extrabold text-white text-lg tracking-tight">{currentUser.email}</h3>
-                          <p className="text-xs text-slate-500 mt-1">Suscripci√≥n activa sincronizada con Firestore</p>
-                        </div>
-
-                        <div className="w-full flex flex-col gap-2.5 mt-2 text-xs text-left border-t border-white/5 pt-4">
-                          <div className="flex justify-between items-center py-1.5">
-                            <span className="text-slate-400">Identificador (UID)</span>
-                            <span className="font-mono text-[10px] text-white bg-white/5 px-2 py-0.5 rounded-lg border border-white/5 max-w-[150px] truncate" title={currentUser.uid}>
-                              {currentUser.uid}
-                            </span>
-                          </div>
-                          <div className="flex justify-between items-center py-1.5">
-                            <span className="text-slate-400">M√©todo de Proveedor</span>
-                            <span className="font-bold text-white uppercase text-[10px] px-2 py-0.5 bg-emerald-500/10 text-emerald-400 rounded-md border border-emerald-500/10">
-                              {currentUser.providerId || 'Correo Electr√≥nico'}
-                            </span>
-                          </div>
-                          <div className="flex justify-between items-center py-1.5">
-                            <span className="text-slate-400">√öltimo Acceso</span>
-                            <span className="text-white font-mono text-[10px]">
-                              {new Date().toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' })}
-                            </span>
-                          </div>
-                        </div>
-
-                        <button
-                          onClick={handleLogout}
-                          className="w-full bg-white/5 hover:bg-red-500/10 text-slate-400 hover:text-red-400 border border-white/10 hover:border-red-500/20 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer mt-4"
-                        >
-                          <LogOut className="w-4 h-4" />
-                          Cerrar Sesi√≥n Activa
-                        </button>
-                      </div>
-
-                      {/* TARJETA DE PREFERENCIAS Y APARIENCIA */}
-                      <div className="bg-white/5 border border-white/10 rounded-2xl p-6 shadow-xl flex flex-col gap-4 relative overflow-hidden">
-                        <div className="absolute top-[-10%] right-[-10%] w-[120px] h-[120px] bg-indigo-500/5 rounded-full blur-2xl pointer-events-none"></div>
-                        
-                        <h4 className="font-bold text-white text-xs tracking-wider uppercase border-b border-white/5 pb-2 flex items-center gap-2">
-                          <Settings className="w-4 h-4 text-indigo-400" />
-                          Preferencias del Sistema
-                        </h4>
-
-                        <form onSubmit={handleUpdateUserProfile} className="flex flex-col gap-4 text-xs">
-                          {/* Nombre */}
-                          <div>
-                            <label className="block text-[10px] font-semibold text-slate-400 mb-1.5 uppercase">Nombre de Usuario</label>
-                            <input
-                              type="text"
-                              value={userProfileName}
-                              onChange={(e) => setUserProfileName(e.target.value)}
-                              placeholder="Tu nombre o alias"
-                              className="w-full bg-slate-950/40 border border-white/10 rounded-xl py-2 px-3 text-xs text-white focus:outline-none focus:ring-1 focus:ring-indigo-500 font-medium"
-                              required
-                            />
-                          </div>
-
-                          {/* Moneda */}
-                          <div>
-                            <label className="block text-[10px] font-semibold text-slate-400 mb-1.5 uppercase">Moneda de Visualizaci√≥n</label>
-                            <select
-                              value={userProfileCurrency}
-                              onChange={(e) => setUserProfileCurrency(e.target.value)}
-                              className="w-full bg-slate-950/40 border border-white/10 rounded-xl py-2 px-3 text-xs text-white focus:outline-none focus:ring-1 focus:ring-indigo-500 font-medium"
-                            >
-                              <option value="COP" className="bg-slate-900 text-white">COP ($ - Pesos Colombianos)</option>
-                              <option value="USD" className="bg-slate-900 text-white">USD ($ - D√≥lares Estadounidenses)</option>
-                              <option value="EUR" className="bg-slate-900 text-white">EUR (‚Ç¨ - Euros)</option>
-                              <option value="MXN" className="bg-slate-900 text-white">MXN ($ - Pesos Mexicanos)</option>
-                              <option value="ARS" className="bg-slate-900 text-white">ARS ($ - Pesos Argentinos)</option>
-                            </select>
-                          </div>
-
-                          {/* Tema (Modo Claro vs Modo Oscuro) */}
-                          <div>
-                            <label className="block text-[10px] font-semibold text-slate-400 mb-1.5 uppercase">Tema / Apariencia</label>
-                            <div className="grid grid-cols-2 gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setUserProfileTheme('light')}
-                                className={`py-2 px-3 rounded-xl border font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                                  userProfileTheme === 'light'
-                                    ? 'bg-emerald-500 text-slate-950 border-emerald-500'
-                                    : 'bg-white/5 text-slate-400 border-white/10 hover:bg-white/10 hover:text-white'
-                                }`}
-                              >
-                                <Sun className="w-3.5 h-3.5" />
-                                Modo Claro
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setUserProfileTheme('dark')}
-                                className={`py-2 px-3 rounded-xl border font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                                  userProfileTheme === 'dark'
-                                    ? 'bg-indigo-600 text-white border-indigo-500'
-                                    : 'bg-white/5 text-slate-400 border-white/10 hover:bg-white/10 hover:text-white'
-                                }`}
-                              >
-                                <Moon className="w-3.5 h-3.5" />
-                                Modo Oscuro
-                              </button>
-                            </div>
-                          </div>
-
-                          <button
-                            type="submit"
-                            disabled={userProfileLoading}
-                            className="w-full bg-emerald-500 hover:bg-emerald-600 active:scale-[0.98] text-slate-950 py-2.5 rounded-xl text-xs font-extrabold shadow-lg hover:shadow-emerald-500/15 cursor-pointer flex items-center justify-center gap-1.5 mt-2 transition-all"
-                          >
-                            {userProfileLoading ? 'Guardando...' : 'Guardar Preferencias'}
-                          </button>
-                        </form>
-                      </div>
-                    </div>
-
-                    {/* ESTAD√çSTICAS Y KPI DEL PERFIL (DERECHA) */}
-                    <div className="lg:col-span-7 flex flex-col gap-4">
-                      <div className="bg-white/5 border border-white/10 rounded-2xl p-6 shadow-xl flex flex-col gap-5">
-                        <h4 className="font-bold text-white text-xs tracking-wider uppercase border-b border-white/5 pb-2">Resumen Financiero del Perfil</h4>
-
-                        <div className="grid grid-cols-2 gap-4">
-                          <div className="p-4 bg-slate-950/40 border border-white/5 rounded-xl flex flex-col gap-1">
-                            <span className="text-[10px] font-mono text-slate-400 uppercase leading-none">Patrimonio Consolidado</span>
-                            {(() => {
-                              const general = accounts.filter(a => a.tipo === 'credito').reduce((sum, a) => sum + a.saldo, 0);
-                              const deudas = accounts.filter(a => a.tipo === 'deuda').reduce((sum, a) => sum + a.saldo, 0);
-                              const neto = general - deudas;
-                              return (
-                                <span className={`text-xl font-extrabold mt-1.5 block ${neto >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                                  ${neto.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                </span>
-                              );
-                            })()}
-                          </div>
-
-                          <div className="p-4 bg-slate-950/40 border border-white/5 rounded-xl flex flex-col gap-1">
-                            <span className="text-[10px] font-mono text-slate-400 uppercase leading-none">Cuentas Registradas</span>
-                            <span className="text-xl font-extrabold mt-1.5 block text-white">{accounts.length}</span>
-                          </div>
-
-                          <div className="p-4 bg-slate-950/40 border border-white/5 rounded-xl flex flex-col gap-1">
-                            <span className="text-[10px] font-mono text-slate-400 uppercase leading-none">Total Transacciones</span>
-                            <span className="text-xl font-extrabold mt-1.5 block text-white">{transactions.length}</span>
-                          </div>
-
-                          <div className="p-4 bg-slate-950/40 border border-white/5 rounded-xl flex flex-col gap-1">
-                            <span className="text-[10px] font-mono text-slate-400 uppercase leading-none">Ticket Medio</span>
-                            {(() => {
-                              const totalAmt = transactions.reduce((sum, t) => sum + t.amount, 0);
-                              const count = transactions.length;
-                              const average = count > 0 ? (totalAmt / count) : 0;
-                              return (
-                                <span className="text-xl font-extrabold mt-1.5 block text-white">
-                                  ${average.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                </span>
-                              );
-                            })()}
-                          </div>
-                        </div>
-
-                        <div className="p-4 bg-emerald-500/10 border border-emerald-500/20 rounded-xl flex gap-3 mt-2">
-                          <div className="p-2 rounded-lg bg-emerald-500/15 text-emerald-400 h-fit shrink-0">
-                            <ShieldCheck className="w-4 h-4" />
-                          </div>
-                          <div>
-                            <h5 className="text-xs font-bold text-white">Aislamiento de Datos por UID & Cifrado AES-256</h5>
-                            <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
-                              Tus datos financieros est√°n totalmente protegidos con E2EE. Las reglas de seguridad de Firestore restringen el acceso para que solo t√∫ puedas descifrar informaci√≥n vinculada a tu UID.
-                            </p>
-                          </div>
-                        </div>
-
-                        {/* CONFIGURACI√ìN: SEGURIDAD, DISPOSITIVOS & CLAVE MAESTRA */}
-                        <div className="border-t border-white/5 pt-4 mt-2 flex flex-col gap-3">
-                          <h5 className="text-xs font-extrabold text-white uppercase flex items-center gap-2">
-                            <Lock className="w-4 h-4 text-emerald-400" />
-                            Seguridad Avanzada & Clave Maestra
-                          </h5>
-
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setIsRotateKeyModalOpen(true);
-                                toast.success("üîê Abriendo panel de rotaci√≥n de clave maestra E2EE");
-                              }}
-                              className="p-3 bg-slate-950/40 border border-white/10 hover:border-emerald-500/30 rounded-xl text-left transition-all cursor-pointer flex items-center justify-between"
-                            >
-                              <div className="flex items-center gap-2.5">
-                                <Key className="w-4 h-4 text-emerald-400" />
-                                <div>
-                                  <div className="text-xs font-bold text-white">Rotaci√≥n de Clave Maestra</div>
-                                  <div className="text-[10px] text-slate-400">Reencripta tus datos con una nueva frase</div>
-                                </div>
-                              </div>
-                              <RefreshCw className="w-3.5 h-3.5 text-slate-500" />
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={handleCheckBackupIntegrity}
-                              className="p-3 bg-slate-950/40 border border-white/10 hover:border-indigo-500/30 rounded-xl text-left transition-all cursor-pointer flex items-center justify-between"
-                            >
-                              <div className="flex items-center gap-2.5">
-                                <HardDrive className="w-4 h-4 text-indigo-400" />
-                                <div>
-                                  <div className="text-xs font-bold text-white">Salud del Respaldo ({backupHealth.integrityScore}%)</div>
-                                  <div className="text-[10px] text-slate-400">Verificado: {backupHealth.lastVerified}</div>
-                                </div>
-                              </div>
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* CONFIGURACI√ìN: PERSONALIZACI√ìN DEL DASHBOARD & TEMAS */}
-                        <div className="border-t border-white/5 pt-4 mt-1 flex flex-col gap-3">
-                          <h5 className="text-xs font-extrabold text-white uppercase flex items-center gap-2">
-                            <Grid className="w-4 h-4 text-indigo-400" />
-                            Personalizaci√≥n del Dashboard, Idioma y Temas
-                          </h5>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                            {/* Selector de Tema Crom√°tico */}
-                            <div>
-                              <label className="text-[10px] font-semibold text-slate-400 uppercase block mb-1">Paleta de Color</label>
-                              <select
-                                value={colorTheme}
-                                onChange={(e) => {
-                                  setColorTheme(e.target.value as any);
-                                  toast.success(`üé® Paleta cambiada a ${e.target.value.toUpperCase()}`);
-                                }}
-                                className="w-full bg-slate-950/60 border border-white/10 rounded-xl p-2 text-white font-medium"
-                              >
-                                <option value="emerald" className="bg-slate-900">Emerald / Esmeralda (Predeterminado)</option>
-                                <option value="cyber-blue" className="bg-slate-900">Cyber Blue / Ne√≥n Azul</option>
-                                <option value="amethyst" className="bg-slate-900">Amethyst / Violeta</option>
-                                <option value="amber" className="bg-slate-900">Warm Amber / Dorado</option>
-                                <option value="monochrome" className="bg-slate-900">Monochrome / Minimalista</option>
-                              </select>
-                            </div>
-
-                            {/* Selector de Idioma */}
-                            <div>
-                              <label className="text-[10px] font-semibold text-slate-400 uppercase block mb-1">Idioma del Sistema</label>
-                              <select
-                                value={userProfileLanguage}
-                                onChange={(e) => {
-                                  setUserProfileLanguage(e.target.value as any);
-                                  toast.success(`üåê Idioma cambiado a ${e.target.value.toUpperCase()}`);
-                                }}
-                                className="w-full bg-slate-950/60 border border-white/10 rounded-xl p-2 text-white font-medium"
-                              >
-                                <option value="es" className="bg-slate-900">Espa√±ol (Am√©rica Latina / Espa√±a)</option>
-                                <option value="en" className="bg-slate-900">English (United States)</option>
-                                <option value="pt" className="bg-slate-900">Portugu√™s (Brasil)</option>
-                                <option value="fr" className="bg-slate-900">Fran√ßais (France)</option>
-                              </select>
-                            </div>
-                          </div>
-
-                          {/* Toggles de Widgets del Dashboard */}
-                          <div className="p-3 bg-slate-950/40 border border-white/5 rounded-xl flex flex-col gap-2 mt-1">
-                            <span className="text-[10px] text-slate-400 font-mono uppercase">Visibilidad de Widgets en Dashboard</span>
-                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                              {Object.entries(dashboardWidgetSettings).map(([wKey, isEnabled]) => (
-                                <button
-                                  key={wKey}
-                                  type="button"
-                                  onClick={() => {
-                                    setDashboardWidgetSettings(prev => ({ ...prev, [wKey]: !prev[wKey as keyof typeof prev] }));
-                                    toast.success(`Widget ${wKey} ${!isEnabled ? 'activado' : 'oculto'}`);
-                                  }}
-                                  className={`px-2 py-1.5 rounded-lg border font-bold text-center transition-all cursor-pointer ${
-                                    isEnabled
-                                      ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-                                      : 'bg-white/5 text-slate-500 border-white/5 line-through'
-                                  }`}
-                                >
-                                  {wKey.toUpperCase()}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* RESTAURACI√ìN DE RESPALDOS Y PRIVACIDAD */}
-                        <div className="border-t border-white/5 pt-4 mt-1 flex justify-between items-center flex-wrap gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setIsRestoreCenterOpen(true)}
-                            className="bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-400 border border-indigo-500/20 px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
-                          >
-                            <HardDrive className="w-3.5 h-3.5" />
-                            Centro de Restauraci√≥n JSON
-                          </button>
-
-                          <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                            <EyeOff className="w-3.5 h-3.5 text-slate-500" />
-                            <span>Privacidad: Ocultar Saldos por Defecto</span>
-                            <input
-                              type="checkbox"
-                              checked={privacyPreferences.hideBalancesDefault}
-                              onChange={(e) => setPrivacyPreferences(p => ({ ...p, hideBalancesDefault: e.target.checked }))}
-                              className="rounded border-white/10 text-emerald-500 bg-slate-900 cursor-pointer"
-                            />
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* DISPOSITIVOS AUTORIZADOS E HISTORIAL DE LOGINS */}
-                      <div className="bg-white/5 border border-white/10 rounded-2xl p-6 shadow-xl flex flex-col gap-4">
-                        <h4 className="font-bold text-white text-xs tracking-wider uppercase border-b border-white/5 pb-2 flex items-center justify-between">
-                          <span className="flex items-center gap-2">
-                            <Laptop className="w-4 h-4 text-emerald-400" />
-                            Dispositivos Autorizados e Historial
-                          </span>
-                          <span className="text-[10px] font-mono text-emerald-400 font-normal">{authorizedDevices.length} activo(s)</span>
-                        </h4>
-
-                        <div className="divide-y divide-white/5">
-                          {authorizedDevices.map((dev) => (
-                            <div key={dev.id} className="py-2.5 flex items-center justify-between text-xs">
-                              <div>
-                                <div className="font-bold text-white flex items-center gap-1.5">
-                                  {dev.name}
-                                  {dev.current && <span className="text-[8px] bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-1.5 py-0.2 rounded font-mono">Este equipo</span>}
-                                </div>
-                                <div className="text-[10px] text-slate-400 font-mono mt-0.5">{dev.ip} ‚Ä¢ {dev.location} ‚Ä¢ {dev.lastActive}</div>
-                              </div>
-
-                              {!dev.current && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setAuthorizedDevices(prev => prev.filter(d => d.id !== dev.id));
-                                    toast.success(`üîí Dispositivo ${dev.name} revocado`);
-                                  }}
-                                  className="text-[10px] font-bold text-rose-400 hover:text-rose-300 bg-rose-500/10 border border-rose-500/20 px-2 py-1 rounded-lg transition-all cursor-pointer"
-                                >
-                                  Revocar
-                                </button>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* SECCI√ìN DEL MANUAL DE USUARIO EN PDF */}
-                    <div className="lg:col-span-12 flex flex-col gap-4 mt-2">
-                      <div className="bg-white/5 border border-white/10 rounded-2xl p-6 shadow-xl flex flex-col gap-5">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/5 pb-4">
-                          <div>
-                            <h4 className="font-black text-white text-sm tracking-wider uppercase flex items-center gap-2">
-                              <BookOpen className="w-4.5 h-4.5 text-emerald-400" />
-                              Manual de Usuario ContabilidApp v2.0 (Documento PDF)
-                            </h4>
-                            <p className="text-[11px] text-slate-400 mt-0.5">
-                              Consulta la gu√≠a completa de uso del sistema, procedimientos de seguridad E2EE y configuraci√≥n de notificaciones.
-                            </p>
-                          </div>
-
-                          <div className="flex items-center gap-2 flex-wrap shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOnboardingStep(0);
-                                setIsOnboardingModalOpen(true);
-                              }}
-                              className="bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/20 px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
-                            >
-                              <Compass className="w-3.5 h-3.5" />
-                              Abrir Tutorial Interactivo
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={handleDownloadUserManualPDF}
-                              className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-4 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer shadow-lg hover:shadow-emerald-500/20"
-                            >
-                              <Download className="w-3.5 h-3.5 stroke-[3px]" />
-                              Descargar PDF
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* VISOR DE PDF INTERACTIVO */}
-                        <div className={`bg-slate-950 border border-white/10 rounded-2xl overflow-hidden flex flex-col ${isPdfFullscreen ? 'fixed inset-4 z-50 shadow-2xl' : 'relative'}`}>
-                          {/* BARRA DE HERRAMIENTAS DEL VISOR PDF */}
-                          <div className="bg-slate-900 border-b border-white/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                            <div className="flex items-center gap-2">
-                              <FileText className="w-4 h-4 text-emerald-400" />
-                              <span className="font-mono font-bold text-white text-xs">Manual_de_Usuario_ContabilidApp.pdf</span>
-                              <span className="text-[10px] font-mono text-slate-400 bg-white/5 px-2 py-0.5 rounded border border-white/5">
-                                6 P√°ginas ‚Ä¢ v2.0
-                              </span>
-                            </div>
-
-                            <div className="flex items-center gap-2">
-                              {/* Control de P√°ginas */}
-                              <div className="flex items-center bg-white/5 rounded-lg border border-white/10 p-1">
-                                <button
-                                  type="button"
-                                  disabled={pdfPage <= 1}
-                                  onClick={() => setPdfPage(p => Math.max(1, p - 1))}
-                                  className="p-1 hover:bg-white/10 disabled:opacity-30 text-white rounded transition-colors cursor-pointer"
-                                  title="P√°gina Anterior"
-                                >
-                                  <ChevronLeft className="w-3.5 h-3.5" />
-                                </button>
-                                <span className="px-2.5 font-mono text-[11px] font-bold text-slate-200">
-                                  P√°g. {pdfPage} de {totalPdfPages}
-                                </span>
-                                <button
-                                  type="button"
-                                  disabled={pdfPage >= totalPdfPages}
-                                  onClick={() => setPdfPage(p => Math.min(totalPdfPages, p + 1))}
-                                  className="p-1 hover:bg-white/10 disabled:opacity-30 text-white rounded transition-colors cursor-pointer"
-                                  title="P√°gina Siguiente"
-                                >
-                                  <ChevronRight className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-
-                              {/* Control de Zoom */}
-                              <div className="hidden sm:flex items-center bg-white/5 rounded-lg border border-white/10 p-1">
-                                <button
-                                  type="button"
-                                  onClick={() => setPdfZoom(z => Math.max(75, z - 15))}
-                                  className="p-1 hover:bg-white/10 text-white rounded transition-colors cursor-pointer"
-                                  title="Reducir Zoom"
-                                >
-                                  <ZoomOut className="w-3.5 h-3.5" />
-                                </button>
-                                <span className="px-2 font-mono text-[10px] font-bold text-slate-300">
-                                  {pdfZoom}%
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => setPdfZoom(z => Math.min(150, z + 15))}
-                                  className="p-1 hover:bg-white/10 text-white rounded transition-colors cursor-pointer"
-                                  title="Aumentar Zoom"
-                                >
-                                  <ZoomIn className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-
-                              {/* Imprimir */}
-                              <button
-                                type="button"
-                                onClick={() => window.print()}
-                                className="p-1.5 hover:bg-white/10 text-slate-300 hover:text-white rounded-lg border border-white/10 transition-colors cursor-pointer"
-                                title="Imprimir Documento"
-                              >
-                                <Printer className="w-3.5 h-3.5" />
-                              </button>
-
-                              {/* Pantalla Completa */}
-                              <button
-                                type="button"
-                                onClick={() => setIsPdfFullscreen(!isPdfFullscreen)}
-                                className="p-1.5 hover:bg-white/10 text-slate-300 hover:text-white rounded-lg border border-white/10 transition-colors cursor-pointer"
-                                title={isPdfFullscreen ? "Salir de Pantalla Completa" : "Pantalla Completa"}
-                              >
-                                {isPdfFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-                              </button>
-                            </div>
-                          </div>
-
-                          {/* CONTENEDOR DE LA P√ÅGINA ESTILO DOCUMENTO PDF A4 */}
-                          <div className="p-6 md:p-10 overflow-auto max-h-[600px] flex justify-center bg-slate-950/80">
-                            <div 
-                              style={{ transform: `scale(${pdfZoom / 100})`, transformOrigin: 'top center' }}
-                              className="w-full max-w-3xl bg-[#0b132b] border border-white/10 rounded-xl p-8 shadow-2xl text-slate-200 transition-all duration-200 min-h-[500px] flex flex-col justify-between"
-                            >
-                              {/* Header de la P√°gina PDF */}
-                              <div className="border-b border-emerald-500/20 pb-4 mb-6 flex justify-between items-center">
-                                <div className="flex items-center gap-3">
-                                  <div className="w-8 h-8 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center font-black text-sm">
-                                    C
-                                  </div>
-                                  <div>
-                                    <h3 className="font-extrabold text-white text-xs tracking-wider uppercase">ContabilidApp ‚Ä¢ Manual Oficial</h3>
-                                    <span className="text-[10px] text-slate-400 font-mono">Gu√≠a de Usuario v2.0 - Documento Confidencial E2EE</span>
-                                  </div>
-                                </div>
-                                <span className="text-[10px] font-mono text-emerald-400 font-bold bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
-                                  P√°gina {pdfPage} / {totalPdfPages}
-                                </span>
-                              </div>
-
-                              {/* Contenido Din√°mico por P√°gina */}
-                              <div className="flex-1 space-y-6 text-xs text-slate-300 leading-relaxed">
-                                {pdfPage === 1 && (
-                                  <div className="space-y-4">
-                                    <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-4 text-center">
-                                      <h2 className="text-base font-black text-white tracking-tight">MANUAL DE USUARIO OFICIAL - M√ìDULOS 1 Y 2</h2>
-                                      <p className="text-[11px] text-emerald-400 font-medium mt-0.5">Cap√≠tulo 1: Dashboard General y Gestor de Cuentas</p>
-                                    </div>
-
-                                    {/* M√≥dulo 1 */}
-                                    <div className="bg-slate-900/80 border border-white/10 rounded-xl p-4 space-y-2">
-                                      <h3 className="font-extrabold text-white text-xs border-b border-white/10 pb-1 flex items-center gap-1.5 text-emerald-400">
-                                        <Activity className="w-3.5 h-3.5" />
-                                        1. M√≥dulo Dashboard General e Inteligencia Financiera
-                                      </h3>
-                                      <p><strong className="text-emerald-300">Descripci√≥n:</strong> Centro de mando visual e interactivo con diagn√≥stico IA en tiempo real, indicador de Salud Financiera (0-100), Flujo de Caja Pr√≥ximo y Alertas Inteligentes.</p>
-                                      <p><strong className="text-yellow-300">Lo que busca:</strong> Proporcionar visibilidad ejecutiva del Patrimonio Neto, diagn√≥stico sint√©tico de h√°bitos de consumo, proyecci√≥n de saldo al cierre del mes y alertas contextuales.</p>
-                                      <div className="text-[11px] text-slate-300 bg-white/5 p-2.5 rounded-lg border border-white/5 space-y-1">
-                                        <strong className="text-indigo-300 block">C√≥mo usar y configurar:</strong>
-                                        <div>‚Ä¢ 1. Resumen IA: Revisa el diagn√≥stico autom√°tico que compara tus ingresos y gastos actuales vs. el mes anterior e identifica variaciones por categor√≠a.</div>
-                                        <div>‚Ä¢ 2. Salud Financiera (0-100): Eval√∫a tu puntaje algor√≠tmico basado en 5 pilares (Ahorro, Deuda, Liquidez, Presupuestos y Fondo) con diagn√≥sticos de recomendaci√≥n.</div>
-                                        <div>‚Ä¢ 3. Flujo de Caja & Alertas: Monitorea la l√≠nea de tiempo de pr√≥ximos cobros y egresos con Saldo Proyectado y alertas de inactividad o sobregiro.</div>
-                                      </div>
-                                    </div>
-
-                                    {/* M√≥dulo 2 */}
-                                    <div className="bg-slate-900/80 border border-white/10 rounded-xl p-4 space-y-2">
-                                      <h3 className="font-extrabold text-white text-xs border-b border-white/10 pb-1 flex items-center gap-1.5 text-emerald-400">
-                                        <CreditCard className="w-3.5 h-3.5" />
-                                        2. M√≥dulo Gestor de Cuentas, Proyecci√≥n y Conciliaci√≥n
-                                      </h3>
-                                      <p><strong className="text-emerald-300">Descripci√≥n:</strong> Administraci√≥n avanzada de cuentas con Alias con emojis, Historial de saldo (Hoy, 30d, 6m), Balance Diario, Proyecci√≥n de saldo futuro y Conciliaci√≥n de extractos.</p>
-                                      <p><strong className="text-yellow-300">Lo que busca:</strong> Personalizar tus cuentas (ej. üí∞ Cuenta Principal, üèñ Vacaciones), monitorear la curva de saldo diario, proyectar fondos disponibles a mitad/fin de mes y conciliar extractos.</p>
-                                      <div className="text-[11px] text-slate-300 bg-white/5 p-2.5 rounded-lg border border-white/5 space-y-1">
-                                        <strong className="text-indigo-300 block">C√≥mo usar y configurar:</strong>
-                                        <div>‚Ä¢ 1. Alias Personalizados: Haz clic en "Editar Alias" para nombrar tus cuentas con identificadores claros y reconocibles.</div>
-                                        <div>‚Ä¢ 2. Historial de Saldo & Balance Diario: Observa la comparativa de saldo (Hoy vs Hace 30 d√≠as vs Hace 6 meses) y la gr√°fica interactiva d√≠a a d√≠a.</div>
-                                        <div>‚Ä¢ 3. Proyecci√≥n Financiera: Estimaci√≥n autom√°tica de saldo al 15 de agosto o fin de mes considerando tus compromisos recurrentes.</div>
-                                        <div>‚Ä¢ 4. Conciliaci√≥n de Extractos: Cambia el estado de cada movimiento a Pendiente üü°, Conciliado ‚úîÔ∏è o Anulado üö´.</div>
-                                      </div>
-                                    </div>
-                                  </div>
-                                )}
-
-                                {pdfPage === 2 && (
-                                  <div className="space-y-4">
-                                    <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-4 text-center">
-                                      <h2 className="text-base font-black text-white tracking-tight">MANUAL DE USUARIO OFICIAL - M√ìDULOS 3 Y 4</h2>
-                                      <p className="text-[11px] text-emerald-400 font-medium mt-0.5">Cap√≠tulo 2: Movimientos y Gestor de Categor√≠as</p>
-                                    </div>
-
-                                    {/* M√≥dulo 3 */}
-                                    <div className="bg-slate-900/80 border border-white/10 rounded-xl p-4 space-y-2">
-                                      <h3 className="font-extrabold text-white text-xs border-b border-white/10 pb-1 flex items-center gap-1.5 text-emerald-400">
-                                        <Receipt className="w-3.5 h-3.5" />
-                                        3. M√≥dulo de Movimientos y Consultas
-                                      </h3>
-                                      <p><strong className="text-emerald-300">Descripci√≥n:</strong> Bit√°cora central e interactiva para el registro de transacciones de Ingreso y Egreso.</p>
-                                      <p><strong className="text-yellow-300">Lo que busca:</strong> Llevar la contabilidad exacta con soporte documental adjunto (facturas/recibos en PDF o imagen).</p>
-                                      <div className="text-[11px] text-slate-300 bg-white/5 p-2.5 rounded-lg border border-white/5 space-y-1">
-                                        <strong className="text-indigo-300 block">C√≥mo usar y configurar:</strong>
-                                        <div>‚Ä¢ 1. Haz clic en "Nuevo Movimiento" y selecciona el Tipo (Ingreso / Egreso).</div>
-                                        <div>‚Ä¢ 2. Ingresa Monto, Fecha, Categor√≠a, Cuenta asociada y una nota explicativa.</div>
-                                        <div>‚Ä¢ 3. Adjunta una fotograf√≠a o PDF de la factura desde la zona de carga de archivos.</div>
-                                        <div>‚Ä¢ 4. Utiliza los filtros superiores por rango de fechas, cuenta o categor√≠a para buscar o auditar transacciones.</div>
-                                      </div>
-                                    </div>
-
-                                    {/* M√≥dulo 4 */}
-                                    <div className="bg-slate-900/80 border border-white/10 rounded-xl p-4 space-y-2">
-                                      <h3 className="font-extrabold text-white text-xs border-b border-white/10 pb-1 flex items-center gap-1.5 text-emerald-400">
-                                        <Layers className="w-3.5 h-3.5" />
-                                        4. M√≥dulo Gestor de Categor√≠as
-                                      </h3>
-                                      <p><strong className="text-emerald-300">Descripci√≥n:</strong> Clasificador personalizable para la organizaci√≥n de la procedencia y destino del dinero.</p>
-                                      <p><strong className="text-yellow-300">Lo que busca:</strong> Estructurar los conceptos de gasto e ingreso con √≠conos y colores representativos.</p>
-                                      <div className="text-[11px] text-slate-300 bg-white/5 p-2.5 rounded-lg border border-white/5 space-y-1">
-                                        <strong className="text-indigo-300 block">C√≥mo usar y configurar:</strong>
-                                        <div>‚Ä¢ 1. En el m√≥dulo Categor√≠as, presiona "Agregar Categor√≠a".</div>
-                                        <div>‚Ä¢ 2. Selecciona si la categor√≠a aplica para Ingresos o Egresos.</div>
-                                        <div>‚Ä¢ 3. Asigna un Nombre (ej. Supermercado, Alquiler, Sueldo), selecciona un √çcono y un Color.</div>
-                                        <div>‚Ä¢ 4. Guarda los cambios; la categor√≠a estar√° disponible inmediatamente en Movimientos y Presupuestos.</div>
-                                      </div>
-                                    </div>
-                                  </div>
-                                )}
-
-                                {pdfPage === 3 && (
-                                  <div className="space-y-4">
-                                    <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-4 text-center">
-                                      <h2 className="text-base font-black text-white tracking-tight">MANUAL DE USUARIO OFICIAL - M√ìDULOS 5 Y 6</h2>
-                                      <p className="text-[11px] text-emerald-400 font-medium mt-0.5">Cap√≠tulo 3: Presupuestos Mensuales y Metas de Ahorro</p>
-                                    </div>
-
-                                    {/* M√≥dulo 5 */}
-                                    <div className="bg-slate-900/80 border border-white/10 rounded-xl p-4 space-y-2">
-                                      <h3 className="font-extrabold text-white text-xs border-b border-white/10 pb-1 flex items-center gap-1.5 text-emerald-400">
-                                        <Wallet className="w-3.5 h-3.5" />
-                                        5. M√≥dulo Control de Presupuestos
-                                      </h3>
-                                      <p><strong className="text-emerald-300">Descripci√≥n:</strong> Techos de gasto mensual asignados por categor√≠a con monitoreo de consumo en tiempo real.</p>
-                                      <p><strong className="text-yellow-300">Lo que busca:</strong> Prevenir sobrecostos y mantener tus egresos dentro de l√≠mites previamente planificados.</p>
-                                      <div className="text-[11px] text-slate-300 bg-white/5 p-2.5 rounded-lg border border-white/5 space-y-1">
-                                        <strong className="text-indigo-300 block">C√≥mo usar y configurar:</strong>
-                                        <div>‚Ä¢ 1. Presiona "Crear Presupuesto", selecciona la Categor√≠a de egreso y el l√≠mite m√°ximo mensual.</div>
-                                        <div>‚Ä¢ 2. Observa la barra de estado de color: Verde (&lt;80%), Amarillo (80%-99%), Rojo (100% o m√°s).</div>
-                                        <div>‚Ä¢ 3. Notificaciones Nativas: Activa las notificaciones del navegador en Configuraci√≥n para recibir alertas emergentes autom√°ticas en tu dispositivo al alcanzar el 80% y 100% del l√≠mite.</div>
-                                      </div>
-                                    </div>
-
-                                    {/* M√≥dulo 6 */}
-                                    <div className="bg-slate-900/80 border border-white/10 rounded-xl p-4 space-y-2">
-                                      <h3 className="font-extrabold text-white text-xs border-b border-white/10 pb-1 flex items-center gap-1.5 text-emerald-400">
-                                        <Target className="w-3.5 h-3.5" />
-                                        6. M√≥dulo Metas de Ahorro
-                                      </h3>
-                                      <p><strong className="text-emerald-300">Descripci√≥n:</strong> M√≥dulo de reserva de capital para proyectos u objetivos financieros a mediano y largo plazo.</p>
-                                      <p><strong className="text-yellow-300">Lo que busca:</strong> Fomentar el h√°bito del ahorro estructurado (Fondo de Emergencia, Vacaciones, Veh√≠culo).</p>
-                                      <div className="text-[11px] text-slate-300 bg-white/5 p-2.5 rounded-lg border border-white/5 space-y-1">
-                                        <strong className="text-indigo-300 block">C√≥mo usar y configurar:</strong>
-                                        <div>‚Ä¢ 1. Presiona "Nueva Meta de Ahorro" e ingresa el Nombre, Monto Objetivo y Fecha L√≠mite opcional.</div>
-                                        <div>‚Ä¢ 2. Para sumar capital, pulsa "Realizar Aporte" y selecciona la Cuenta origen desde donde se descontar√° el dinero.</div>
-                                        <div>‚Ä¢ 3. Monitorea el porcentaje acumulado y la barra de progreso hacia tu meta.</div>
-                                      </div>
-                                    </div>
-                                  </div>
-                                )}
-
-                                {pdfPage === 4 && (
-                                  <div className="space-y-4">
-                                    <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-4 text-center">
-                                      <h2 className="text-base font-black text-white tracking-tight">MANUAL DE USUARIO OFICIAL - M√ìDULOS 7 Y 8</h2>
-                                      <p className="text-[11px] text-emerald-400 font-medium mt-0.5">Cap√≠tulo 4: Control de Deudas y Suscripciones</p>
-                                    </div>
-
-                                    {/* M√≥dulo 7 */}
-                                    <div className="bg-slate-900/80 border border-white/10 rounded-xl p-4 space-y-2">
-                                      <h3 className="font-extrabold text-white text-xs border-b border-white/10 pb-1 flex items-center gap-1.5 text-emerald-400">
-                                        <CreditCard className="w-3.5 h-3.5" />
-                                        7. M√≥dulo Control de Deudas y Cr√©ditos
-                                      </h3>
-                                      <p><strong className="text-emerald-300">Descripci√≥n:</strong> M√≥dulo de gesti√≥n integral de pasivos, pr√©stamos bancarios, familiares y tarjetas de cr√©dito.</p>
-                                      <p><strong className="text-yellow-300">Lo que busca:</strong> Eliminar recargos por mora y mantener visibilidad constante de cuotas y fechas l√≠mites de pago.</p>
-                                      <div className="text-[11px] text-slate-300 bg-white/5 p-2.5 rounded-lg border border-white/5 space-y-1">
-                                        <strong className="text-indigo-300 block">C√≥mo usar y configurar:</strong>
-                                        <div>‚Ä¢ 1. Registra la deuda indicando Acreedor, Saldo Pendiente, Cuota M√≠nima, Tasa de Inter√©s y D√≠a de Corte/Pago.</div>
-                                        <div>‚Ä¢ 2. Cada vez que realices un pago, selecciona "Registrar Abono" para descontar el saldo principal.</div>
-                                        <div>‚Ä¢ 3. Revisa la insignia de alerta que aparece cuando la fecha l√≠mite de pago est√° a 5 d√≠as o menos.</div>
-                                      </div>
-                                    </div>
-
-                                    {/* M√≥dulo 8 */}
-                                    <div className="bg-slate-900/80 border border-white/10 rounded-xl p-4 space-y-2">
-                                      <h3 className="font-extrabold text-white text-xs border-b border-white/10 pb-1 flex items-center gap-1.5 text-emerald-400">
-                                        <RefreshCw className="w-3.5 h-3.5" />
-                                        8. M√≥dulo Control de Suscripciones
-                                      </h3>
-                                      <p><strong className="text-emerald-300">Descripci√≥n:</strong> Administraci√≥n de servicios peri√≥dicos de d√©bito autom√°tico (Streaming, Software, Gimnasio).</p>
-                                      <p><strong className="text-yellow-300">Lo que busca:</strong> Identificar fugas silenciosas de dinero por membres√≠as no utilizadas y proyectar el costo anual.</p>
-                                      <div className="text-[11px] text-slate-300 bg-white/5 p-2.5 rounded-lg border border-white/5 space-y-1">
-                                        <strong className="text-indigo-300 block">C√≥mo usar y configurar:</strong>
-                                        <div>‚Ä¢ 1. Agrega la suscripci√≥n indicando Servicio, Valor, Periodicidad y Cuenta de Cargo.</div>
-                                        <div>‚Ä¢ 2. Consulta el resumen de Gasto Anual Acumulado para evaluar cancelaciones u optimizaciones.</div>
-                                      </div>
-                                    </div>
-                                  </div>
-                                )}
-
-                                {pdfPage === 5 && (
-                                  <div className="space-y-4">
-                                    <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-4 text-center">
-                                      <h2 className="text-base font-black text-white tracking-tight">MANUAL DE USUARIO OFICIAL - M√ìDULOS 9 Y 10</h2>
-                                      <p className="text-[11px] text-emerald-400 font-medium mt-0.5">Cap√≠tulo 5: Estad√≠sticas y Reportes Financieros</p>
-                                    </div>
-
-                                    {/* M√≥dulo 9 */}
-                                    <div className="bg-slate-900/80 border border-white/10 rounded-xl p-4 space-y-2">
-                                      <h3 className="font-extrabold text-white text-xs border-b border-white/10 pb-1 flex items-center gap-1.5 text-emerald-400">
-                                        <BarChart3 className="w-3.5 h-3.5" />
-                                        9. M√≥dulo Estad√≠sticas y An√°lisis
-                                      </h3>
-                                      <p><strong className="text-emerald-300">Descripci√≥n:</strong> Visualizador gr√°fico anal√≠tico con gr√°ficos de distribuci√≥n y comparativos hist√≥ricos.</p>
-                                      <p><strong className="text-yellow-300">Lo que busca:</strong> Detectar patrones de consumo, h√°bitos de gasto y evaluar la capacidad de ahorro.</p>
-                                      <div className="text-[11px] text-slate-300 bg-white/5 p-2.5 rounded-lg border border-white/5 space-y-1">
-                                        <strong className="text-indigo-300 block">C√≥mo usar y configurar:</strong>
-                                        <div>‚Ä¢ 1. Explora el gr√°fico circular de Distribuci√≥n para conocer en qu√© categor√≠a se concentran tus gastos.</div>
-                                        <div>‚Ä¢ 2. Revisa la gr√°fica comparativa de 12 meses para analizar la evoluci√≥n de tus Ingresos vs. Egresos.</div>
-                                      </div>
-                                    </div>
-
-                                    {/* M√≥dulo 10 */}
-                                    <div className="bg-slate-900/80 border border-white/10 rounded-xl p-4 space-y-2">
-                                      <h3 className="font-extrabold text-white text-xs border-b border-white/10 pb-1 flex items-center gap-1.5 text-emerald-400">
-                                        <FileSpreadsheet className="w-3.5 h-3.5" />
-                                        10. M√≥dulo Reportes Financieros y Exportaci√≥n
-                                      </h3>
-                                      <p><strong className="text-emerald-300">Descripci√≥n:</strong> Generador de Estados Financieros est√°ndar (Estado de Resultados, Flujo de Caja) y respaldos cifrados.</p>
-                                      <p><strong className="text-yellow-300">Lo que busca:</strong> Facilitar la auditor√≠a personal, preparaci√≥n de balances y resguardo seguro de datos.</p>
-                                      <div className="text-[11px] text-slate-300 bg-white/5 p-2.5 rounded-lg border border-white/5 space-y-1">
-                                        <strong className="text-indigo-300 block">C√≥mo usar y configurar:</strong>
-                                        <div>‚Ä¢ 1. Selecciona el rango de fechas a auditar (Mes actual, A√±o actual o Personalizado).</div>
-                                        <div>‚Ä¢ 2. Revisa el balance generado y haz clic en "Exportar a Excel (CSV)" para obtener tu hoja de c√°lculo.</div>
-                                        <div>‚Ä¢ 3. Pulsa "Respaldar Datos JSON" para descargar una copia de seguridad cifrada en tu equipo.</div>
-                                      </div>
-                                    </div>
-                                  </div>
-                                )}
-
-                                {pdfPage === 6 && (
-                                  <div className="space-y-4">
-                                    <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-4 text-center">
-                                      <h2 className="text-base font-black text-white tracking-tight">MANUAL DE USUARIO OFICIAL - M√ìDULO 11 Y SEGURIDAD</h2>
-                                      <p className="text-[11px] text-emerald-400 font-medium mt-0.5">Cap√≠tulo 6: Configuraci√≥n, Cifrado E2EE y FAQ</p>
-                                    </div>
-
-                                    {/* M√≥dulo 11 */}
-                                    <div className="bg-slate-900/80 border border-white/10 rounded-xl p-4 space-y-2">
-                                      <h3 className="font-extrabold text-white text-xs border-b border-white/10 pb-1 flex items-center gap-1.5 text-emerald-400">
-                                        <Settings className="w-3.5 h-3.5" />
-                                        11. M√≥dulo de Configuraci√≥n y Seguridad
-                                      </h3>
-                                      <p><strong className="text-emerald-300">Descripci√≥n:</strong> Centro de preferencias del sistema, cifrado E2EE AES-256, notificaciones y opciones de cuenta.</p>
-                                      <p><strong className="text-yellow-300">Lo que busca:</strong> Garantizar privacidad total de la informaci√≥n contable y personalizar el entorno de trabajo.</p>
-                                      <div className="text-[11px] text-slate-300 bg-white/5 p-2.5 rounded-lg border border-white/5 space-y-1">
-                                        <strong className="text-indigo-300 block">C√≥mo usar y configurar:</strong>
-                                        <div>‚Ä¢ 1. Moneda Predeterminada: Define la divisa del sistema ($ COP, $ USD, ‚Ç¨ EUR, etc.).</div>
-                                        <div>‚Ä¢ 2. Notificaciones del Sistema: Activa los permisos nativos del navegador para alertas de sobregiro.</div>
-                                        <div>‚Ä¢ 3. Seguridad E2EE: Tu clave maestra encripta los datos localmente antes de enviarse a la base de datos.</div>
-                                        <div>‚Ä¢ 4. Manual PDF y Gu√≠a de Inicio: Vuelve a abrir este manual o el tutorial interactivo cuando lo requieras.</div>
-                                      </div>
-                                    </div>
-
-                                    <div className="text-center pt-2 border-t border-white/10">
-                                      <p className="text-[10px] text-slate-400 font-mono uppercase tracking-wider">FIN DEL MANUAL DE USUARIO ‚Ä¢ CONTABILIDAPP 2026</p>
-                                    </div>
-                                  </div>
-                                )}
-                              </div>
-
-                              {/* Footer de la P√°gina PDF */}
-                              <div className="border-t border-white/10 pt-4 mt-6 flex justify-between items-center text-[10px] text-slate-400 font-mono">
-                                <span>ContabilidApp ¬© 2026</span>
-                                <span>P√°gina {pdfPage} de {totalPdfPages}</span>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </motion.div>
-                )}
-
-                {/* 5. M√ìDULO: CATEGOR√çAS */}
-                {activeModule === 'categorias' && (
-                  <motion.div
-                    key="module-categorias"
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -10 }}
-                    transition={{ duration: 0.15 }}
-                    className="flex flex-col gap-6 w-full"
-                  >
-                    {/* ENCABEZADO DE SECCI√ìN CON PESTA√ëAS Y NUEVA CATEGOR√çA */}
-                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-slate-900/40 border border-white/5 rounded-2xl p-5 shadow-lg">
-                      <div>
-                        <h3 className="text-sm font-black text-white tracking-wider uppercase flex items-center gap-2">
-                          <PlusCircle className="w-4 h-4 text-emerald-400" />
-                          Gestor de Categor√≠as Inteligentes & Subcategor√≠as
-                        </h3>
-                        <p className="text-[11px] text-slate-400 mt-1">Organiza tus ingresos y egresos con subcategor√≠as, iconos personalizados, colores y an√°lisis comparativo mes a mes.</p>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-3">
-                        {/* Selector de Pesta√±as (Activas vs Archivadas) */}
-                        <div className="flex bg-slate-950 p-1 rounded-xl border border-white/10">
-                          <button
-                            type="button"
-                            onClick={() => setCatManagerTab('active')}
-                            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
-                              catManagerTab === 'active'
-                                ? 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 shadow-sm'
-                                : 'text-slate-400 hover:text-white'
-                            }`}
-                          >
-                            <FolderOpen className="w-3.5 h-3.5" />
-                            Activas
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setCatManagerTab('archived')}
-                            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
-                              catManagerTab === 'archived'
-                                ? 'bg-amber-500/20 border border-amber-500/40 text-amber-400 shadow-sm'
-                                : 'text-slate-400 hover:text-white'
-                            }`}
-                          >
-                            <Archive className="w-3.5 h-3.5" />
-                            Archivadas ({archivedSystemCategories.length + dbCategories.filter(c => c.archived).length})
-                          </button>
-                        </div>
-
-                        <button
-                          onClick={() => {
-                            setEditingCatId(null);
-                            setNewCatName('');
-                            setNewCatCustomIcon('');
-                            setNewCatIconType('emoji');
-                            setNewCatColor('#f97316');
-                            setNewCatSubcategories([]);
-                            setIsAddCategoryModalOpen(true);
-                          }}
-                          className="bg-emerald-500 hover:bg-emerald-600 active:scale-[0.98] text-slate-950 text-xs font-extrabold px-5 py-2.5 rounded-xl shadow-lg hover:shadow-emerald-500/15 cursor-pointer flex items-center justify-center gap-2 transition-all shrink-0"
-                        >
-                          <Plus className="w-4 h-4 text-slate-950 stroke-[3px]" />
-                          Nueva Categor√≠a
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* CATEGOR√çAS INTELIGENTES (AN√ÅLISIS COMPARATIVO DE VARIACI√ìN DE GASTOS) */}
-                    {smartCategoryInsights.length > 0 && catManagerTab === 'active' && (
-                      <div className="bg-gradient-to-br from-indigo-950/40 via-slate-900/60 to-slate-950 border border-indigo-500/20 rounded-2xl p-5 shadow-xl">
-                        <div className="flex items-center justify-between border-b border-indigo-500/10 pb-3 mb-4">
-                          <div className="flex items-center gap-2">
-                            <Sparkles className="w-4 h-4 text-indigo-400 animate-pulse" />
-                            <h4 className="font-extrabold text-white text-xs tracking-wider uppercase">Categor√≠as Inteligentes ‚Äî An√°lisis del Mes Actual vs Anterior</h4>
-                          </div>
-                          <span className="text-[10px] font-mono text-indigo-300 bg-indigo-500/10 px-2.5 py-1 rounded-full border border-indigo-500/20">
-                            Detecta aumentos y reducciones autom√°ticas
-                          </span>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                          {smartCategoryInsights.slice(0, 6).map((insight) => (
-                            <div
-                              key={insight.category}
-                              className={`p-3.5 rounded-xl border transition-all flex flex-col justify-between gap-2 ${
-                                insight.isIncrease
-                                  ? 'bg-rose-500/5 border-rose-500/20 hover:border-rose-500/40'
-                                  : 'bg-emerald-500/5 border-emerald-500/20 hover:border-emerald-500/40'
-                              }`}
-                            >
-                              <div className="flex justify-between items-start gap-2">
-                                <span className="text-xs font-black text-white">{insight.category}</span>
-                                <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md flex items-center gap-1 ${
-                                  insight.isIncrease
-                                    ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
-                                    : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                                }`}>
-                                  {insight.isIncrease ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
-                                  {insight.statusText}
-                                </span>
-                              </div>
-
-                              <div className="flex justify-between items-end text-[11px] font-mono mt-1 pt-2 border-t border-white/5 text-slate-400">
-                                <span>Mes anterior: <strong className="text-slate-200">${insight.prevAmount.toLocaleString('es-ES')}</strong></span>
-                                <span>Este mes: <strong className={insight.isIncrease ? 'text-rose-400' : 'text-emerald-400'}>${insight.currentAmount.toLocaleString('es-ES')}</strong></span>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* VISTA SEG√öN PESTA√ëA SELECCIONADA */}
-                    {catManagerTab === 'active' ? (
-                      /* EXPLORADOR DE CATEGOR√çAS ACTIVAS Y SUBCATEGOR√çAS */
-                      <div className="flex flex-col gap-6">
-                        {/* CATEGOR√çAS DE EGRESOS / GASTOS */}
-                        <div className="bg-white/5 border border-white/10 rounded-2xl p-6 shadow-xl flex flex-col gap-4">
-                          <div className="flex justify-between items-center border-b border-white/5 pb-3">
-                            <h4 className="font-extrabold text-white text-xs tracking-wider uppercase flex items-center gap-2">
-                              <span className="w-2.5 h-2.5 rounded-full bg-rose-500"></span>
-                              Categor√≠as de Egresos / Gastos ({categories.expense.length})
-                            </h4>
-                            <span className="text-[10px] text-slate-400 font-mono">Con jerarqu√≠a de subcategor√≠as</span>
-                          </div>
-
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            {categories.expense.map((catStr) => {
-                              const match = catStr.match(/^([\u2000-\u32ff\ud83c-\udbff\udf00-\udfff\s]+)?(.+)$/);
-                              const defaultEmoji = match ? match[1]?.trim() || 'üì¶' : 'üì¶';
-                              const name = match ? match[2]?.trim() || catStr : catStr;
-
-                              const dbCat = dbCategories.find(c => c.type === 'expense' && c.name.toLowerCase().trim() === name.toLowerCase().trim());
-                              const isSystem = !dbCat;
-
-                              const catEmoji = dbCat?.emoji || defaultEmoji;
-                              const catCustomIcon = dbCat?.customIcon;
-                              const catColor = dbCat?.color || suggestCategoryColorAndEmoji(name, 'expense').color;
-                              const subcategoriesList = getSubcategoriesForCategory(name);
-
-                              const isExpanded = selectedCatForSub === name;
-
-                              return (
-                                <div
-                                  key={catStr}
-                                  className="flex flex-col bg-slate-950/40 border border-white/10 hover:border-white/20 rounded-2xl p-4 transition-all shadow-md relative overflow-hidden"
-                                  style={{ borderLeftWidth: '4px', borderLeftColor: catColor }}
-                                >
-                                  {/* Encabezado Categor√≠a */}
-                                  <div className="flex items-center justify-between gap-2 pb-2">
-                                    <div className="flex items-center gap-3">
-                                      {catCustomIcon ? (
-                                        <img src={catCustomIcon} className="w-7 h-7 object-contain rounded-lg bg-slate-900 p-1 border border-white/10" alt={name} />
-                                      ) : (
-                                        <span className="text-xl">{catEmoji}</span>
-                                      )}
-                                      <div>
-                                        <span className="text-xs font-black text-white block">{name}</span>
-                                        <span className="text-[9px] text-slate-400 font-mono">
-                                          {subcategoriesList.length} subcategor√≠as
-                                        </span>
-                                      </div>
-                                    </div>
-
-                                    <div className="flex items-center gap-1">
-                                      {isSystem ? (
-                                        <span className="text-[8px] font-mono font-bold text-slate-500 uppercase tracking-wider bg-white/5 px-2 py-0.5 rounded border border-white/5">
-                                          Sistema
-                                        </span>
-                                      ) : (
-                                        <button
-                                          type="button"
-                                          onClick={() => handleStartEditCategory(dbCat)}
-                                          className="p-1.5 text-slate-400 hover:text-amber-400 hover:bg-amber-500/10 rounded-lg transition-all cursor-pointer"
-                                          title="Editar categor√≠a"
-                                        >
-                                          <Edit2 className="w-3.5 h-3.5" />
-                                        </button>
-                                      )}
-
-                                      {/* Archivar */}
-                                      <button
-                                        type="button"
-                                        onClick={() => handleArchiveCategory(dbCat ? dbCat.id : name, false)}
-                                        className="p-1.5 text-slate-400 hover:text-amber-300 hover:bg-amber-500/10 rounded-lg transition-all cursor-pointer"
-                                        title="Archivar categor√≠a (sin eliminar datos)"
-                                      >
-                                        <Archive className="w-3.5 h-3.5" />
-                                      </button>
-
-                                      {!isSystem && (
-                                        <button
-                                          type="button"
-                                          onClick={() => handleDeleteCategory(dbCat.id)}
-                                          className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-all cursor-pointer"
-                                          title="Eliminar categor√≠a"
-                                        >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                        </button>
-                                      )}
-                                    </div>
-                                  </div>
-
-                                  {/* Subcategor√≠as Chips */}
-                                  <div className="pt-2 border-t border-white/5 flex flex-wrap items-center gap-1.5">
-                                    {subcategoriesList.map((sub) => (
-                                      <span
-                                        key={sub}
-                                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-900 border border-white/10 rounded-lg text-[10px] font-medium text-slate-300 group hover:border-white/20"
-                                      >
-                                        <Tag className="w-2.5 h-2.5 text-slate-500" />
-                                        {sub}
-                                        <button
-                                          type="button"
-                                          onClick={() => handleRemoveSubcategoryFromCategory(dbCat ? dbCat.id : name, sub)}
-                                          className="text-slate-500 hover:text-rose-400 ml-1 transition-colors cursor-pointer"
-                                          title="Eliminar subcategor√≠a"
-                                        >
-                                          <X className="w-2.5 h-2.5" />
-                                        </button>
-                                      </span>
-                                    ))}
-
-                                    {/* Bot√≥n / Formulario inline para agregar subcategor√≠a */}
-                                    {isExpanded ? (
-                                      <form
-                                        onSubmit={(e) => {
-                                          e.preventDefault();
-                                          handleAddSubcategoryToCategory(dbCat ? dbCat.id : name, inlineSubInput);
-                                        }}
-                                        className="inline-flex items-center gap-1"
-                                      >
-                                        <input
-                                          type="text"
-                                          autoFocus
-                                          placeholder="Nueva subcategor√≠a..."
-                                          value={inlineSubInput}
-                                          onChange={(e) => setInlineSubInput(e.target.value)}
-                                          className="bg-slate-900 border border-emerald-500/40 rounded-lg py-0.5 px-2 text-[10px] text-white focus:outline-none w-32"
-                                        />
-                                        <button
-                                          type="submit"
-                                          className="p-1 bg-emerald-500 text-slate-950 rounded-md text-[10px] font-bold cursor-pointer hover:bg-emerald-400"
-                                        >
-                                          <Check className="w-3 h-3" />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => setSelectedCatForSub(null)}
-                                          className="p-1 text-slate-400 hover:text-white"
-                                        >
-                                          <X className="w-3 h-3" />
-                                        </button>
-                                      </form>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setSelectedCatForSub(name);
-                                          setInlineSubInput('');
-                                        }}
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 border border-dashed border-white/20 hover:border-emerald-500/50 rounded-lg text-[10px] text-slate-400 hover:text-emerald-400 transition-all cursor-pointer"
-                                      >
-                                        <Plus className="w-2.5 h-2.5" />
-                                        Subcategor√≠a
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        {/* CATEGOR√çAS DE INGRESOS / ENTRADAS */}
-                        <div className="bg-white/5 border border-white/10 rounded-2xl p-6 shadow-xl flex flex-col gap-4">
-                          <div className="flex justify-between items-center border-b border-white/5 pb-3">
-                            <h4 className="font-extrabold text-white text-xs tracking-wider uppercase flex items-center gap-2">
-                              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
-                              Categor√≠as de Ingresos / Entradas ({categories.income.length})
-                            </h4>
-                            <span className="text-[10px] text-slate-400 font-mono">Con jerarqu√≠a de subcategor√≠as</span>
-                          </div>
-
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            {categories.income.map((catStr) => {
-                              const match = catStr.match(/^([\u2000-\u32ff\ud83c-\udbff\udf00-\udfff\s]+)?(.+)$/);
-                              const defaultEmoji = match ? match[1]?.trim() || 'üí∞' : 'üí∞';
-                              const name = match ? match[2]?.trim() || catStr : catStr;
-
-                              const dbCat = dbCategories.find(c => c.type === 'income' && c.name.toLowerCase().trim() === name.toLowerCase().trim());
-                              const isSystem = !dbCat;
-
-                              const catEmoji = dbCat?.emoji || defaultEmoji;
-                              const catCustomIcon = dbCat?.customIcon;
-                              const catColor = dbCat?.color || suggestCategoryColorAndEmoji(name, 'income').color;
-                              const subcategoriesList = getSubcategoriesForCategory(name);
-
-                              const isExpanded = selectedCatForSub === name;
-
-                              return (
-                                <div
-                                  key={catStr}
-                                  className="flex flex-col bg-slate-950/40 border border-white/10 hover:border-white/20 rounded-2xl p-4 transition-all shadow-md relative overflow-hidden"
-                                  style={{ borderLeftWidth: '4px', borderLeftColor: catColor }}
-                                >
-                                  {/* Encabezado Categor√≠a */}
-                                  <div className="flex items-center justify-between gap-2 pb-2">
-                                    <div className="flex items-center gap-3">
-                                      {catCustomIcon ? (
-                                        <img src={catCustomIcon} className="w-7 h-7 object-contain rounded-lg bg-slate-900 p-1 border border-white/10" alt={name} />
-                                      ) : (
-                                        <span className="text-xl">{catEmoji}</span>
-                                      )}
-                                      <div>
-                                        <span className="text-xs font-black text-white block">{name}</span>
-                                        <span className="text-[9px] text-slate-400 font-mono">
-                                          {subcategoriesList.length} subcategor√≠as
-                                        </span>
-                                      </div>
-                                    </div>
-
-                                    <div className="flex items-center gap-1">
-                                      {isSystem ? (
-                                        <span className="text-[8px] font-mono font-bold text-slate-500 uppercase tracking-wider bg-white/5 px-2 py-0.5 rounded border border-white/5">
-                                          Sistema
-                                        </span>
-                                      ) : (
-                                        <button
-                                          type="button"
-                                          onClick={() => handleStartEditCategory(dbCat)}
-                                          className="p-1.5 text-slate-400 hover:text-amber-400 hover:bg-amber-500/10 rounded-lg transition-all cursor-pointer"
-                                          title="Editar categor√≠a"
-                                        >
-                                          <Edit2 className="w-3.5 h-3.5" />
-                                        </button>
-                                      )}
-
-                                      {/* Archivar */}
-                                      <button
-                                        type="button"
-                                        onClick={() => handleArchiveCategory(dbCat ? dbCat.id : name, false)}
-                                        className="p-1.5 text-slate-400 hover:text-amber-300 hover:bg-amber-500/10 rounded-lg transition-all cursor-pointer"
-                                        title="Archivar categor√≠a (sin eliminar datos)"
-                                      >
-                                        <Archive className="w-3.5 h-3.5" />
-                                      </button>
-
-                                      {!isSystem && (
-                                        <button
-                                          type="button"
-                                          onClick={() => handleDeleteCategory(dbCat.id)}
-                                          className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-all cursor-pointer"
-                                          title="Eliminar categor√≠a"
-                                        >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                        </button>
-                                      )}
-                                    </div>
-                                  </div>
-
-                                  {/* Subcategor√≠as Chips */}
-                                  <div className="pt-2 border-t border-white/5 flex flex-wrap items-center gap-1.5">
-                                    {subcategoriesList.map((sub) => (
-                                      <span
-                                        key={sub}
-                                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-900 border border-white/10 rounded-lg text-[10px] font-medium text-slate-300 group hover:border-white/20"
-                                      >
-                                        <Tag className="w-2.5 h-2.5 text-slate-500" />
-                                        {sub}
-                                        <button
-                                          type="button"
-                                          onClick={() => handleRemoveSubcategoryFromCategory(dbCat ? dbCat.id : name, sub)}
-                                          className="text-slate-500 hover:text-rose-400 ml-1 transition-colors cursor-pointer"
-                                          title="Eliminar subcategor√≠a"
-                                        >
-                                          <X className="w-2.5 h-2.5" />
-                                        </button>
-                                      </span>
-                                    ))}
-
-                                    {/* Inline Add Subcategory */}
-                                    {isExpanded ? (
-                                      <form
-                                        onSubmit={(e) => {
-                                          e.preventDefault();
-                                          handleAddSubcategoryToCategory(dbCat ? dbCat.id : name, inlineSubInput);
-                                        }}
-                                        className="inline-flex items-center gap-1"
-                                      >
-                                        <input
-                                          type="text"
-                                          autoFocus
-                                          placeholder="Nueva subcategor√≠a..."
-                                          value={inlineSubInput}
-                                          onChange={(e) => setInlineSubInput(e.target.value)}
-                                          className="bg-slate-900 border border-emerald-500/40 rounded-lg py-0.5 px-2 text-[10px] text-white focus:outline-none w-32"
-                                        />
-                                        <button
-                                          type="submit"
-                                          className="p-1 bg-emerald-500 text-slate-950 rounded-md text-[10px] font-bold cursor-pointer hover:bg-emerald-400"
-                                        >
-                                          <Check className="w-3 h-3" />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => setSelectedCatForSub(null)}
-                                          className="p-1 text-slate-400 hover:text-white"
-                                        >
-                                          <X className="w-3 h-3" />
-                                        </button>
-                                      </form>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setSelectedCatForSub(name);
-                                          setInlineSubInput('');
-                                        }}
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 border border-dashed border-white/20 hover:border-emerald-500/50 rounded-lg text-[10px] text-slate-400 hover:text-emerald-400 transition-all cursor-pointer"
-                                      >
-                                        <Plus className="w-2.5 h-2.5" />
-                                        Subcategor√≠a
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-                    ) : (
-                      /* PESTA√ëA: CATEGOR√çAS ARCHIVADAS */
-                      <div className="bg-white/5 border border-white/10 rounded-2xl p-6 shadow-xl flex flex-col gap-4">
-                        <div className="flex justify-between items-center border-b border-white/5 pb-3">
-                          <div>
-                            <h4 className="font-extrabold text-white text-xs tracking-wider uppercase flex items-center gap-2">
-                              <Archive className="w-4 h-4 text-amber-400" />
-                              Categor√≠as Archivadas
-                            </h4>
-                            <p className="text-[11px] text-slate-400 mt-0.5">Estas categor√≠as est√°n deshabilitadas para nuevos registros pero conservan todos sus movimientos hist√≥ricos intactos.</p>
-                          </div>
-                        </div>
-
-                        {archivedSystemCategories.length === 0 && dbCategories.filter(c => c.archived).length === 0 ? (
-                          <div className="text-center py-12 text-slate-500 font-medium text-xs border border-dashed border-white/10 rounded-xl">
-                            No tienes ninguna categor√≠a archivada en este momento.
-                          </div>
-                        ) : (
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                            {/* Archivadas del Sistema */}
-                            {archivedSystemCategories.map((sysCat) => (
-                              <div key={sysCat} className="flex items-center justify-between p-3.5 bg-slate-950/60 border border-amber-500/20 rounded-xl">
-                                <div className="flex items-center gap-3">
-                                  <Archive className="w-4 h-4 text-amber-400" />
-                                  <div>
-                                    <span className="text-xs font-bold text-slate-200 block">{sysCat}</span>
-                                    <span className="text-[9px] font-mono text-amber-400/80">Categor√≠a de Sistema (Archivada)</span>
-                                  </div>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => handleArchiveCategory(sysCat, true)}
-                                  className="px-3 py-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-lg text-[10px] font-bold flex items-center gap-1.5 transition-all cursor-pointer"
-                                >
-                                  <ArchiveRestore className="w-3.5 h-3.5" />
-                                  Desarchivar
-                                </button>
-                              </div>
-                            ))}
-
-                            {/* Archivadas de Base de Datos Custom */}
-                            {dbCategories.filter(c => c.archived).map((dbCat) => (
-                              <div key={dbCat.id} className="flex items-center justify-between p-3.5 bg-slate-950/60 border border-amber-500/20 rounded-xl">
-                                <div className="flex items-center gap-3">
-                                  <span className="text-lg">{dbCat.emoji || 'üì¶'}</span>
-                                  <div>
-                                    <span className="text-xs font-bold text-slate-200 block">{dbCat.name}</span>
-                                    <span className="text-[9px] font-mono text-amber-400/80">Personalizada (Archivada)</span>
-                                  </div>
-                                </div>
-                                <div className="flex items-center gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleArchiveCategory(dbCat.id, true)}
-                                    className="px-3 py-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-lg text-[10px] font-bold flex items-center gap-1.5 transition-all cursor-pointer"
-                                  >
-                                    <ArchiveRestore className="w-3.5 h-3.5" />
-                                    Desarchivar
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteCategory(dbCat.id)}
-                                    className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-all cursor-pointer"
-                                    title="Eliminar definitivamente"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </motion.div>
-                )}
-
-                {/* 6. M√ìDULO: CONTROL DE PRESUPUESTOS */}
-                {activeModule === 'presupuestos' && (
-                  <motion.div
-                    key="module-presupuestos"
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -10 }}
-                    transition={{ duration: 0.15 }}
-                    className="flex flex-col gap-6 w-full"
-                  >
-                    {/* ENCABEZADO DE SECCI√ìN CON NOTIFICACIONES DEL DISPOSITIVO */}
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900/40 border border-white/5 rounded-2xl p-5 shadow-lg">
-                      <div>
-                        <h3 className="text-sm font-black text-white tracking-wider uppercase flex items-center gap-2">
-                          <PlusCircle className="w-4 h-4 text-emerald-400" />
-                          Control de Presupuestos e Inteligencia Financiera
-                        </h3>
-                        <p className="text-[11px] text-slate-400 mt-1">
-                          Monitorea tus topes peri√≥dicos (semanales, quincenales, mensuales y anuales), simula variaciones de ahorro y visualiza la proyecci√≥n exacta de agotamiento.
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-2 flex-wrap shrink-0">
-                        <button
-                          type="button"
-                          onClick={requestNotificationPermission}
-                          className={`text-xs font-bold px-3.5 py-2.5 rounded-xl border flex items-center gap-2 transition-all cursor-pointer ${
-                            notificationPermission === 'granted'
-                              ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400 hover:bg-emerald-500/20'
-                              : notificationPermission === 'denied'
-                              ? 'bg-red-500/10 border-red-500/20 text-red-400'
-                              : 'bg-yellow-500/10 border-yellow-500/20 text-yellow-400 hover:bg-yellow-500/20'
-                          }`}
-                          title="Permisos de notificaciones emergentes del navegador / dispositivo"
-                        >
-                          <Bell className="w-3.5 h-3.5" />
-                          <span>
-                            {notificationPermission === 'granted'
-                              ? 'üîî Notificaciones Activas'
-                              : notificationPermission === 'denied'
-                              ? 'üö´ Notificaciones Bloqueadas'
-                              : 'üîî Activar Notificaciones'}
-                          </span>
-                        </button>
-
-                        <button
-                          onClick={() => setIsAddBudgetModalOpen(true)}
-                          className="bg-emerald-500 hover:bg-emerald-600 active:scale-[0.98] text-slate-950 text-xs font-extrabold px-5 py-2.5 rounded-xl shadow-lg hover:shadow-emerald-500/15 cursor-pointer flex items-center justify-center gap-2 transition-all shrink-0"
-                        >
-                          <Plus className="w-4 h-4 text-slate-950 stroke-[3px]" />
-                          Nuevo Presupuesto
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* BARRA DE NAVEGACI√ìN DE PESTA√ëAS */}
-                    <div className="flex items-center gap-2 border-b border-white/10 pb-3 overflow-x-auto scrollbar-none">
-                      {[
-                        { id: 'active', label: 'Presupuestos Activos', icon: Wallet, count: dbBudgets.length },
-                        { id: 'recommended', label: 'Presupuesto Recomendado (12 Meses)', icon: Sparkles, count: null },
-                        { id: 'simulator', label: 'Simulador de Presupuestos', icon: Calculator, count: null },
-                        { id: 'history', label: 'Comparativa Hist√≥rica', icon: History, count: null },
-                      ].map((tab) => {
-                        const TabIcon = tab.icon;
-                        const isActive = budgetMainTab === tab.id;
-                        return (
-                          <button
-                            key={tab.id}
-                            type="button"
-                            onClick={() => setBudgetMainTab(tab.id as any)}
-                            className={`px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer shrink-0 ${
-                              isActive
-                                ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20 font-black'
-                                : 'bg-slate-900/60 text-slate-400 border border-white/5 hover:text-white hover:bg-white/5'
-                            }`}
-                          >
-                            <TabIcon className="w-3.5 h-3.5" />
-                            <span>{tab.label}</span>
-                            {tab.count !== null && (
-                              <span className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded-full ${isActive ? 'bg-slate-950 text-emerald-400' : 'bg-white/10 text-slate-300'}`}>
-                                {tab.count}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* VISTA 1: PRESUPUESTOS ACTIVOS */}
-                    {budgetMainTab === 'active' && (
-                      <div className="flex flex-col gap-6">
-                        <div className="bg-white/5 border border-white/10 rounded-2xl p-6 shadow-xl flex flex-col gap-4">
-                          <div className="flex justify-between items-center border-b border-white/5 pb-3">
-                            <h4 className="font-extrabold text-white text-xs tracking-wider uppercase flex items-center gap-2">
-                              <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-                              Monitoreo de Presupuestos Activos
-                            </h4>
-                            <span className="text-[10px] text-slate-500 font-mono font-bold">{dbBudgets.length} Configurados</span>
-                          </div>
-
-                          {dbBudgets.length === 0 ? (
-                            <div className="text-center py-12 flex flex-col items-center justify-center gap-3">
-                              <Wallet className="w-10 h-10 text-slate-600" />
-                              <p className="text-xs text-slate-400 font-medium">No has configurado ning√∫n presupuesto a√∫n.</p>
-                              <button
-                                onClick={() => setIsAddBudgetModalOpen(true)}
-                                className="bg-emerald-500 text-slate-950 text-xs font-bold px-4 py-2 rounded-xl cursor-pointer hover:bg-emerald-400 transition-all"
-                              >
-                                Crear mi Primer Presupuesto
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                              {dbBudgets.map((budget) => {
-                                const period = budget.period || 'mensual';
-                                const currentSpend = getPeriodSpendForCategory(budget.category, period);
-                                const maxAmount = budget.maxAmount;
-                                const pct = maxAmount > 0 ? (currentSpend / maxAmount) * 100 : 0;
-                                const alertThreshold = budget.alertThreshold || 80;
-
-                                // Separar emoji y nombre
-                                const match = budget.category.match(/^([\u2000-\u32ff\ud83c-\udbff\udf00-\udfff\s]+)?(.+)$/);
-                                const emoji = match ? match[1]?.trim() || 'üì¶' : 'üì¶';
-                                const name = match ? match[2]?.trim() || budget.category : budget.category;
-
-                                // Proyecci√≥n de agotamiento
-                                const burnInfo = getBudgetBurnRateAndExhaustionDate(budget.category, maxAmount, period);
-
-                                // Hist√≥rico √∫ltimos 3 meses
-                                const history3 = getHistoricalBudgetPerformance(budget.category, maxAmount);
-
-                                const isExceeded = currentSpend > maxAmount;
-                                const isWarning = !isExceeded && pct >= alertThreshold;
-
-                                let bgClass = "bg-slate-950/40 border-white/10 hover:border-white/20";
-                                let progressColor = "bg-emerald-500 shadow-emerald-500/20";
-                                let textAccentColor = "text-emerald-400";
-
-                                if (isExceeded) {
-                                  bgClass = "bg-red-500/10 border-red-500/30";
-                                  progressColor = "bg-red-500 shadow-red-500/20";
-                                  textAccentColor = "text-red-400";
-                                } else if (isWarning) {
-                                  bgClass = "bg-yellow-500/10 border-yellow-500/30";
-                                  progressColor = "bg-yellow-500 shadow-yellow-500/20";
-                                  textAccentColor = "text-yellow-400";
-                                }
-
-                                const periodLabelMap = {
-                                  semanal: 'üóìÔ∏è Semanal',
-                                  quincenal: 'üìÖ Quincenal',
-                                  mensual: 'üìÜ Mensual',
-                                  anual: 'üèÜ Anual'
-                                };
-
-                                return (
-                                  <div 
-                                    key={budget.id}
-                                    className={`p-5 rounded-2xl border transition-all duration-300 relative overflow-hidden flex flex-col justify-between gap-4 shadow-lg ${bgClass}`}
-                                  >
-                                    {/* Cabecera */}
-                                    <div className="flex justify-between items-start gap-2">
-                                      <div className="flex items-center gap-3">
-                                        <span className="text-2xl p-2.5 bg-slate-950/60 rounded-xl border border-white/5">{emoji}</span>
-                                        <div>
-                                          <div className="flex items-center gap-2">
-                                            <h5 className="text-xs font-black text-white tracking-wide">{name}</h5>
-                                            <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-white/10 text-slate-300 font-mono">
-                                              {periodLabelMap[period as keyof typeof periodLabelMap] || 'üìÜ Mensual'}
-                                            </span>
-                                          </div>
-                                          <p className="text-[10px] text-slate-400 mt-0.5">Alertas a partir del {alertThreshold}% de consumo</p>
-                                        </div>
-                                      </div>
-
-                                      <div className="flex items-center gap-1.5">
-                                        {isExceeded && (
-                                          <span className="text-[8px] font-black uppercase tracking-wider bg-red-500 text-slate-950 px-2 py-1 rounded-full flex items-center gap-1 shadow-md">
-                                            üî¥ Excedido
-                                          </span>
-                                        )}
-                                        {isWarning && (
-                                          <span className="text-[8px] font-black uppercase tracking-wider bg-yellow-400 text-slate-950 px-2 py-1 rounded-full flex items-center gap-1 shadow-md">
-                                            ‚ö†Ô∏è Umbral {pct.toFixed(0)}%
-                                          </span>
-                                        )}
-                                        <button
-                                          type="button"
-                                          onClick={() => handleDeleteBudget(budget.id)}
-                                          className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-all cursor-pointer"
-                                          title="Eliminar presupuesto"
-                                        >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                        </button>
-                                      </div>
-                                    </div>
-
-                                    {/* Consumo y barra */}
-                                    <div className="flex flex-col gap-1.5">
-                                      <div className="flex justify-between items-baseline text-xs">
-                                        <span className="text-slate-400 text-[11px]">Consumo en el periodo</span>
-                                        <div className="font-mono flex items-center gap-1">
-                                          <span className={`font-black ${textAccentColor}`}>${currentSpend.toLocaleString('es-CO')}</span>
-                                          <span className="text-slate-600 text-[10px]">de</span>
-                                          <span className="text-slate-300 font-bold">${maxAmount.toLocaleString('es-CO')}</span>
-                                        </div>
-                                      </div>
-
-                                      <div className="w-full h-2.5 bg-slate-950/80 rounded-full overflow-hidden border border-white/5 relative">
-                                        <motion.div 
-                                          initial={{ width: 0 }}
-                                          animate={{ width: `${Math.min(pct, 100)}%` }}
-                                          transition={{ duration: 0.5, ease: "easeOut" }}
-                                          className={`h-full rounded-full transition-colors ${progressColor}`}
-                                        />
-                                      </div>
-
-                                      <div className="flex justify-between items-center mt-0.5">
-                                        <span className="text-[10px] text-slate-500 font-medium">Consumido del l√≠mite</span>
-                                        <span className={`text-[11px] font-mono font-black ${textAccentColor}`}>{pct.toFixed(1)}%</span>
-                                      </div>
-                                    </div>
-
-                                    {/* PROYECCI√ìN DE AGOTAMIENTO INTELIGENTE */}
-                                    <div className={`p-3 rounded-xl border text-[11px] flex items-start gap-2.5 transition-all ${
-                                      burnInfo.willExceed 
-                                        ? 'bg-amber-500/10 border-amber-500/20 text-amber-300' 
-                                        : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300'
-                                    }`}>
-                                      <Zap className={`w-4 h-4 shrink-0 mt-0.5 ${burnInfo.willExceed ? 'text-amber-400' : 'text-emerald-400'}`} />
-                                      <div>
-                                        <span className="font-bold block text-white text-[11px]">Proyecci√≥n Inteligente de Agotamiento</span>
-                                        <p className="text-[10px] text-slate-300 mt-0.5 font-medium leading-relaxed">
-                                          {burnInfo.message}
-                                        </p>
-                                      </div>
-                                    </div>
-
-                                    {/* COMPARACI√ìN HIST√ìRICA MINI */}
-                                    {history3.length > 0 && (
-                                      <div className="pt-2 border-t border-white/5 flex items-center justify-between">
-                                        <span className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">Hist√≥rico Reciente</span>
-                                        <div className="flex items-center gap-1.5">
-                                          {history3.map((h) => (
-                                            <span 
-                                              key={h.monthName}
-                                              className={`text-[9px] font-mono font-extrabold px-2 py-0.5 rounded-md border ${
-                                                h.pct > 100 
-                                                  ? 'bg-red-500/20 text-red-400 border-red-500/30' 
-                                                  : h.pct >= 80 
-                                                  ? 'bg-yellow-500/20 text-yellow-400 border-yellow-500/30' 
-                                                  : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/20'
-                                              }`}
-                                              title={`${h.monthName}: $${h.spend.toLocaleString('es-CO')} de $${h.max.toLocaleString('es-CO')} (${h.pct}%)`}
-                                            >
-                                              {h.monthName}: {h.pct}%
-                                            </span>
-                                          ))}
-                                        </div>
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* VISTA 2: PRESUPUESTO RECOMENDADO AI (BASADO EN 12 MESES) */}
-                    {budgetMainTab === 'recommended' && (
-                      <div className="flex flex-col gap-6">
-                        <div className="bg-slate-900/40 border border-white/10 rounded-2xl p-6 shadow-xl flex flex-col gap-4">
-                          <div className="flex items-start gap-3 border-b border-white/5 pb-4">
-                            <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-2xl text-emerald-400">
-                              <Sparkles className="w-6 h-6" />
-                            </div>
-                            <div>
-                              <h4 className="font-extrabold text-white text-sm tracking-wide">Presupuesto Sugerido por Inteligencia de Consumo</h4>
-                              <p className="text-xs text-slate-400 mt-1">
-                                Calculamos autom√°ticamente el gasto promedio mensual de tus √∫ltimos 12 meses por cada categor√≠a para recomendarte presupuestos √≥ptimos y realizables.
-                              </p>
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mt-2">
-                            {dbCategories.filter(c => c.type === 'expense').map((cat) => {
-                              const avg12 = getAverage12MonthsSpendForCategory(cat.name);
-                              const recLimit = avg12 > 0 ? avg12 : 680000;
-                              const currentBudget = dbBudgets.find(b => isCategoryMatch(b.category, cat.name));
-
-                              return (
-                                <div key={cat.id} className="bg-slate-950/60 border border-white/10 rounded-2xl p-5 flex flex-col justify-between gap-4 relative overflow-hidden">
-                                  <div className="flex justify-between items-start">
-                                    <div className="flex items-center gap-3">
-                                      <span className="text-2xl p-2 bg-slate-900 rounded-xl border border-white/5">{cat.emoji || 'üì¶'}</span>
-                                      <div>
-                                        <h5 className="text-xs font-black text-white">{cat.name}</h5>
-                                        <span className="text-[10px] text-slate-500 font-mono">Categor√≠a de Egreso</span>
-                                      </div>
-                                    </div>
-                                    {currentBudget && (
-                                      <span className="text-[9px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-2 py-0.5 rounded-full">
-                                        Activo: ${currentBudget.maxAmount.toLocaleString('es-CO')}
-                                      </span>
-                                    )}
-                                  </div>
-
-                                  <div className="p-3 bg-slate-900/80 border border-white/5 rounded-xl flex flex-col gap-1">
-                                    <span className="text-[10px] text-slate-400 font-medium">Promedio √öltimos 12 Meses</span>
-                                    <div className="flex items-baseline justify-between">
-                                      <span className="text-xs font-mono font-bold text-slate-300">Gasto Promedio:</span>
-                                      <span className="text-sm font-mono font-black text-emerald-400">${recLimit.toLocaleString('es-CO')}</span>
-                                    </div>
-                                    <div className="flex items-baseline justify-between mt-1 pt-1 border-t border-white/5">
-                                      <span className="text-[10px] text-emerald-300 font-extrabold">Presupuesto Sugerido:</span>
-                                      <span className="text-xs font-mono font-extrabold text-white">${recLimit.toLocaleString('es-CO')}</span>
-                                    </div>
-                                  </div>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => handleCreateRecommendedBudget(cat.name, recLimit, 'mensual')}
-                                    className="w-full bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-black text-xs py-2.5 rounded-xl shadow-md transition-all cursor-pointer flex items-center justify-center gap-2"
-                                  >
-                                    <PlusCircle className="w-3.5 h-3.5" />
-                                    <span>{currentBudget ? 'Actualizar a Sugerido' : 'Aplicar Presupuesto Sugerido'}</span>
-                                  </button>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* VISTA 3: SIMULADOR DE PRESUPUESTOS (WHAT-IF SCENARIOS) */}
-                    {budgetMainTab === 'simulator' && (() => {
-                      // Calcular ingresos totales del mes actual
-                      const now = new Date();
-                      const currentYear = now.getFullYear();
-                      const currentMonth = now.getMonth();
-                      const ymPrefix = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}`;
-
-                      const totalIncomeMonth = transactions
-                        .filter(t => {
-                          const isIncome = t.type === 'income' || (t as any).tipo === 'ingreso';
-                          const dStr = t.date || (t as any).fecha || '';
-                          return isIncome && dStr.startsWith(ymPrefix);
-                        })
-                        .reduce((sum, t) => sum + (t.amount || (t as any).monto || 0), 0);
-
-                      const baseIncome = totalIncomeMonth > 0 ? totalIncomeMonth : 3500000;
-
-                      // Presupuestos base totales
-                      const baseBudgetsTotal = dbBudgets.reduce((sum, b) => sum + b.maxAmount, 0);
-
-                      // Ajuste acumulado del simulador
-                      const totalSimulatedAdjustment: number = (Object.values(simulatorAdjustments) as number[]).reduce((sum: number, val: number) => sum + (val || 0), 0);
-                      const simulatedBudgetsTotal = baseBudgetsTotal + totalSimulatedAdjustment;
-
-                      const projectedSavings = Math.max(0, baseIncome - simulatedBudgetsTotal);
-                      const projectedSavingsPct = baseIncome > 0 ? (projectedSavings / baseIncome) * 100 : 0;
-
-                      return (
-                        <div className="flex flex-col gap-6">
-                          {/* PANEL SIMULADOR INTERACTIVO */}
-                          <div className="bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/30 border border-emerald-500/20 rounded-2xl p-6 shadow-2xl flex flex-col gap-5">
-                            <div className="flex items-center justify-between border-b border-white/10 pb-4 flex-wrap gap-4">
-                              <div className="flex items-center gap-3">
-                                <div className="p-3 bg-emerald-500/20 rounded-2xl text-emerald-400 border border-emerald-500/30">
-                                  <Calculator className="w-6 h-6" />
-                                </div>
-                                <div>
-                                  <h4 className="font-extrabold text-white text-sm tracking-wide">Simulador "What-If" de Ajuste de Presupuestos</h4>
-                                  <p className="text-xs text-slate-400 mt-0.5">
-                                    Aumenta o disminuye l√≠mites por categor√≠a para simular en tiempo real el porcentaje final de ahorro.
-                                  </p>
-                                </div>
-                              </div>
-
-                              <button
-                                type="button"
-                                onClick={() => setSimulatorAdjustments({})}
-                                className="px-3.5 py-1.5 bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 rounded-xl text-xs font-bold transition-all cursor-pointer"
-                              >
-                                Restablecer Simulaci√≥n
-                              </button>
-                            </div>
-
-                            {/* BANNER RESULTADO SIMULADO PRON√ìSTICO */}
-                            <div className="bg-slate-950/80 border border-emerald-500/30 rounded-2xl p-5 flex flex-col md:flex-row items-center justify-between gap-6 shadow-inner">
-                              <div className="flex flex-col gap-1">
-                                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">Resultado de la Simulaci√≥n</span>
-                                <p className="text-sm font-black text-white leading-relaxed">
-                                  {totalSimulatedAdjustment !== 0 ? (
-                                    <>
-                                      Si <strong className={totalSimulatedAdjustment > 0 ? "text-amber-400" : "text-emerald-400"}>
-                                        {totalSimulatedAdjustment > 0 ? `aumentas $${totalSimulatedAdjustment.toLocaleString('es-CO')}` : `disminuyes $${Math.abs(totalSimulatedAdjustment).toLocaleString('es-CO')}`}
-                                      </strong> en tus presupuestos, terminar√°s con un <strong className="text-emerald-400 text-base">Ahorro del {projectedSavingsPct.toFixed(1)}%</strong> (${projectedSavings.toLocaleString('es-CO')} disponible/mes).
-                                    </>
-                                  ) : (
-                                    <>
-                                      Con tus presupuestos actuales, proyectas un <strong className="text-emerald-400 text-base">Ahorro del {projectedSavingsPct.toFixed(1)}%</strong> (${projectedSavings.toLocaleString('es-CO')} disponible/mes).
-                                    </>
-                                  )}
-                                </p>
-                              </div>
-
-                              <div className="flex items-center gap-4 shrink-0 bg-slate-900 p-3.5 rounded-xl border border-white/5">
-                                <div className="text-right">
-                                  <span className="text-[9px] text-slate-500 block uppercase font-mono">Ingresos Estimados</span>
-                                  <span className="text-xs font-mono font-extrabold text-emerald-400">${baseIncome.toLocaleString('es-CO')}</span>
-                                </div>
-                                <div className="h-8 w-px bg-white/10"></div>
-                                <div className="text-right">
-                                  <span className="text-[9px] text-slate-500 block uppercase font-mono">Presupuesto Simulado</span>
-                                  <span className="text-xs font-mono font-extrabold text-amber-400">${simulatedBudgetsTotal.toLocaleString('es-CO')}</span>
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* TARJETAS DE CATEGOR√çA PARA SIMULAR */}
-                            {dbBudgets.length === 0 ? (
-                              <p className="text-xs text-slate-400 text-center py-6">Configura primero al menos un presupuesto en la pesta√±a "Presupuestos Activos" para usar el simulador.</p>
-                            ) : (
-                              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                {dbBudgets.map((b) => {
-                                  const currentAdj = simulatorAdjustments[b.id] || 0;
-                                  const simulatedLimit = b.maxAmount + currentAdj;
-
-                                  return (
-                                    <div key={b.id} className="bg-slate-950/50 border border-white/10 rounded-xl p-4 flex flex-col gap-3">
-                                      <div className="flex justify-between items-center">
-                                        <span className="text-xs font-bold text-white flex items-center gap-2">
-                                          <span>üì¶</span>
-                                          <span>{b.category}</span>
-                                        </span>
-                                        <span className="text-xs font-mono font-black text-emerald-400">
-                                          Nuevos: ${simulatedLimit.toLocaleString('es-CO')}
-                                        </span>
-                                      </div>
-
-                                      <div className="flex items-center gap-2">
-                                        <button
-                                          type="button"
-                                          onClick={() => setSimulatorAdjustments(prev => ({ ...prev, [b.id]: (prev[b.id] || 0) - 50000 }))}
-                                          className="px-2.5 py-1 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded-lg text-xs font-bold cursor-pointer transition-all"
-                                        >
-                                          -$50.000
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => setSimulatorAdjustments(prev => ({ ...prev, [b.id]: (prev[b.id] || 0) + 50000 }))}
-                                          className="px-2.5 py-1 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/20 rounded-lg text-xs font-bold cursor-pointer transition-all"
-                                        >
-                                          +$50.000
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => setSimulatorAdjustments(prev => ({ ...prev, [b.id]: (prev[b.id] || 0) + 100000 }))}
-                                          className="px-2.5 py-1 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/20 rounded-lg text-xs font-bold cursor-pointer transition-all"
-                                        >
-                                          +$100.000
-                                        </button>
-                                        <span className="text-[10px] text-slate-500 font-mono ml-auto">
-                                          (Base: ${b.maxAmount.toLocaleString('es-CO')})
-                                        </span>
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })()}
-
-                    {/* VISTA 4: COMPARATIVA HIST√ìRICA DETALLADA */}
-                    {budgetMainTab === 'history' && (
-                      <div className="bg-white/5 border border-white/10 rounded-2xl p-6 shadow-xl flex flex-col gap-5">
-                        <div className="flex items-center justify-between border-b border-white/5 pb-3">
-                          <h4 className="font-extrabold text-white text-xs tracking-wider uppercase flex items-center gap-2">
-                            <History className="w-4 h-4 text-emerald-400" />
-                            Comparativa de Consumo por Meses Anteriores
-                          </h4>
-                          <span className="text-[10px] text-slate-400 font-mono">Porcentaje de Ejecuci√≥n</span>
-                        </div>
-
-                        {dbBudgets.length === 0 ? (
-                          <div className="text-center py-10 text-slate-500 text-xs">No hay presupuestos activos para evaluar el hist√≥rico.</div>
-                        ) : (
-                          <div className="flex flex-col gap-4">
-                            {dbBudgets.map((budget) => {
-                              const history = getHistoricalBudgetPerformance(budget.category, budget.maxAmount);
-                              return (
-                                <div key={budget.id} className="bg-slate-950/50 border border-white/10 rounded-xl p-4 flex flex-col gap-3">
-                                  <div className="flex justify-between items-center">
-                                    <h5 className="text-xs font-bold text-white flex items-center gap-2">
-                                      <span>üì¶</span>
-                                      <span>{budget.category}</span>
-                                    </h5>
-                                    <span className="text-[10px] text-slate-400 font-mono">
-                                      L√≠mite: ${budget.maxAmount.toLocaleString('es-CO')}
-                                    </span>
-                                  </div>
-
-                                  <div className="grid grid-cols-3 gap-3">
-                                    {history.map((h) => (
-                                      <div key={h.monthName} className="p-3 bg-slate-900/80 rounded-lg border border-white/5 flex flex-col gap-1">
-                                        <div className="flex justify-between items-center text-[10px] text-slate-400">
-                                          <span>{h.monthName}</span>
-                                          <span className={`font-mono font-bold ${
-                                            h.pct > 100 ? 'text-red-400' : h.pct >= 80 ? 'text-yellow-400' : 'text-emerald-400'
-                                          }`}>{h.pct}%</span>
-                                        </div>
-                                        <div className="w-full h-1.5 bg-slate-950 rounded-full overflow-hidden">
-                                          <div 
-                                            className={`h-full rounded-full ${
-                                              h.pct > 100 ? 'bg-red-500' : h.pct >= 80 ? 'bg-yellow-500' : 'bg-emerald-500'
-                                            }`} 
-                                            style={{ width: `${Math.min(h.pct, 100)}%` }}
-                                          />
-                                        </div>
-                                        <span className="text-[9px] font-mono text-slate-500 text-right mt-0.5">
-                                          ${h.spend.toLocaleString('es-CO')}
-                                        </span>
-                                      </div>
-                                    ))}
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </motion.div>
-                )}
-
-                {/* 7. M√ìDULO: METAS DE AHORRO */}
-                {activeModule === 'ahorros' && (
-                  <motion.div
-                    key="module-ahorros"
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -10 }}
-                    transition={{ duration: 0.15 }}
-                    className="flex flex-col gap-6 w-full"
-                  >
-                    {/* ENCABEZADO DE SECCI√ìN Y RESUMEN KPI */}
-                    <div className="flex flex-col gap-4">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900/40 border border-white/5 rounded-2xl p-5 shadow-lg">
-                        <div>
-                          <h3 className="text-sm font-black text-white tracking-wider uppercase flex items-center gap-2">
-                            <Target className="w-4 h-4 text-emerald-400" />
-                            Metas de Ahorro Inteligentes
-                          </h3>
-                          <p className="text-[11px] text-slate-400 mt-1">Planifica tus objetivos financieros con fechas estimadas, aportes autom√°ticos y simulador de aceleraci√≥n.</p>
-                        </div>
-
-                        <button
-                          onClick={() => setIsAddGoalModalOpen(true)}
-                          className="bg-emerald-500 hover:bg-emerald-600 active:scale-[0.98] text-slate-950 text-xs font-extrabold px-5 py-3 rounded-xl shadow-lg hover:shadow-emerald-500/15 cursor-pointer flex items-center justify-center gap-2 transition-all shrink-0"
-                        >
-                          <Plus className="w-4 h-4 text-slate-950 stroke-[3px]" />
-                          Nueva Meta
-                        </button>
-                      </div>
-
-                      {/* Tarjetas de Estad√≠sticas Globales */}
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div className="p-4 bg-slate-900/60 border border-white/5 rounded-2xl flex flex-col gap-1">
-                          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Metas Activas</span>
-                          <span className="text-lg font-black text-white font-mono">{dbSavingsGoals.length} Metas</span>
-                          <span className="text-[9px] text-slate-500">Objetivos en progreso</span>
-                        </div>
-                        <div className="p-4 bg-slate-900/60 border border-white/5 rounded-2xl flex flex-col gap-1">
-                          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Ahorro Acumulado</span>
-                          <span className="text-lg font-black text-emerald-400 font-mono">
-                            ${dbSavingsGoals.reduce((acc, g) => acc + (g.currentSaved || 0), 0).toLocaleString('es-CO')}
-                          </span>
-                          <span className="text-[9px] text-slate-500">
-                            de ${dbSavingsGoals.reduce((acc, g) => acc + (g.targetAmount || 0), 0).toLocaleString('es-CO')} objetivo total
-                          </span>
-                        </div>
-                        <div className="p-4 bg-slate-900/60 border border-white/5 rounded-2xl flex flex-col gap-1">
-                          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Aportes Programados</span>
-                          <span className="text-lg font-black text-indigo-400 font-mono">
-                            ${dbSavingsGoals.reduce((acc, g) => {
-                              const amount = g.autoContributionAmount || 100000;
-                              if (g.autoContributionFrequency === 'semanal') return acc + amount * 2;
-                              return acc + amount;
-                            }, 0).toLocaleString('es-CO')}/quincena
-                          </span>
-                          <span className="text-[9px] text-slate-500">Tasa de ahorro proyectada</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* SEGUIMIENTO DE METAS DE AHORRO */}
-                    <div className="flex flex-col gap-6 w-full">
-                      <div className="bg-white/5 border border-white/10 rounded-2xl p-6 shadow-xl flex flex-col gap-4">
-                        <div className="flex justify-between items-center border-b border-white/5 pb-3">
-                          <h4 className="font-extrabold text-white text-xs tracking-wider uppercase flex items-center gap-2">
-                            <span className="w-2 h-2 rounded-full bg-indigo-400"></span>
-                            Listado de Metas y Proyecciones
-                          </h4>
-                          <span className="text-[10px] text-slate-500 font-mono font-bold">{dbSavingsGoals.length} Metas</span>
-                        </div>
-
-                        {dbSavingsGoals.length === 0 ? (
-                          <div className="text-center py-10 flex flex-col items-center justify-center gap-2">
-                            <TrendingUp className="w-8 h-8 text-slate-600" />
-                            <p className="text-xs text-slate-400 font-medium">No has configurado ninguna meta de ahorro.</p>
-                            <p className="text-[10px] text-slate-600 max-w-[280px]">Haz clic en "Nueva Meta" para a√±adir objetivos financieros con simulaci√≥n y aportes autom√°ticos.</p>
-                          </div>
-                        ) : (
-                          <div className="flex flex-col gap-5">
-                            {dbSavingsGoals.map((goal) => {
-                              const targetAmount = goal.targetAmount;
-                              const currentSaved = goal.currentSaved;
-                              const pct = targetAmount > 0 ? (currentSaved / targetAmount) * 100 : 0;
-                              const isCompleted = currentSaved >= targetAmount;
-
-                              // Proyecci√≥n base
-                              const projBase = getGoalProjectionDetails(goal, 0);
-
-                              // Proyecci√≥n simulada extra
-                              const extraAmount = goalSimExtraAmounts[goal.id] || 0;
-                              const projSim = getGoalProjectionDetails(goal, extraAmount);
-
-                              // Prioridad Badge
-                              const priorityConfig = {
-                                alta: { label: 'Prioridad Alta üî¥', cls: 'bg-red-500/10 text-red-400 border-red-500/20' },
-                                media: { label: 'Prioridad Media üü°', cls: 'bg-yellow-500/10 text-yellow-400 border-yellow-500/20' },
-                                baja: { label: 'Prioridad Baja üü¢', cls: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' }
-                              }[goal.priority || 'media'] || { label: 'Prioridad Media üü°', cls: 'bg-yellow-500/10 text-yellow-400 border-yellow-500/20' };
-
-                              // Paleta de colores seg√∫n progreso
-                              let progressColor = "bg-indigo-500 shadow-indigo-500/20";
-                              let textAccentColor = "text-indigo-400";
-                              let borderHighlight = "border-white/5 hover:border-white/15 bg-slate-950/40";
-
-                              if (isCompleted) {
-                                progressColor = "bg-emerald-400 shadow-emerald-400/20 animate-pulse";
-                                textAccentColor = "text-emerald-400";
-                                borderHighlight = "border-emerald-500/20 bg-emerald-500/5 hover:border-emerald-500/30";
-                              } else if (pct >= 80) {
-                                progressColor = "bg-teal-400 shadow-teal-400/20";
-                                textAccentColor = "text-teal-400";
-                              } else if (pct >= 50) {
-                                progressColor = "bg-blue-400 shadow-blue-400/20";
-                                textAccentColor = "text-blue-400";
-                              }
-
-                              return (
-                                <div 
-                                  key={goal.id}
-                                  className={`p-5 rounded-2xl border transition-all duration-300 relative overflow-hidden flex flex-col gap-4 ${borderHighlight}`}
-                                >
-                                  {/* Cabecera de la meta */}
-                                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                    <div className="flex items-center gap-3">
-                                      <span className="text-2xl p-2.5 bg-slate-950/70 rounded-xl border border-white/5 shrink-0">
-                                        {goal.emoji}
-                                      </span>
-                                      <div>
-                                        <div className="flex items-center gap-2">
-                                          <h5 className="text-xs font-black text-white tracking-wide uppercase">{goal.name}</h5>
-                                          <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full border ${priorityConfig.cls}`}>
-                                            {priorityConfig.label}
-                                          </span>
-                                        </div>
-                                        <p className="text-[10px] text-slate-400 mt-0.5 font-mono">Meta Total: ${targetAmount.toLocaleString('es-CO')}</p>
-                                      </div>
-                                    </div>
-
-                                    {/* Botones de Acci√≥n */}
-                                    <div className="flex items-center gap-2 flex-wrap">
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setDepositGoalModal(goal);
-                                          setDepositAmountInput('');
-                                          setDepositNoteInput('');
-                                        }}
-                                        className="text-[10px] font-bold text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 px-3 py-1.5 rounded-lg border border-emerald-500/30 transition-all cursor-pointer flex items-center gap-1"
-                                      >
-                                        <Plus className="w-3 h-3 stroke-[3px]" />
-                                        Registrar Aporte
-                                      </button>
-
-                                      <button
-                                        type="button"
-                                        onClick={() => setHistoryGoalModal(goal)}
-                                        className="text-[10px] font-bold text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/20 px-3 py-1.5 rounded-lg border border-indigo-500/20 transition-all cursor-pointer flex items-center gap-1"
-                                      >
-                                        <History className="w-3 h-3" />
-                                        Historial ({goal.history?.length || 0})
-                                      </button>
-
-                                      <button
-                                        type="button"
-                                        onClick={() => handleDeleteSavingsGoal(goal.id)}
-                                        className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-all cursor-pointer ml-auto"
-                                        title="Eliminar meta"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
-                                    </div>
-                                  </div>
-
-                                  {/* Valores y barra de progreso */}
-                                  <div className="flex flex-col gap-2 bg-slate-950/30 p-3.5 rounded-xl border border-white/5">
-                                    <div className="flex justify-between items-baseline text-xs">
-                                      <span className="text-slate-400 text-[11px]">Progreso de Ahorro</span>
-                                      <div className="font-mono flex items-center gap-1">
-                                        <span className={`font-black ${textAccentColor}`}>${currentSaved.toLocaleString('es-CO')}</span>
-                                        <span className="text-slate-600 text-[10px]">de</span>
-                                        <span className="text-slate-300 font-bold">${targetAmount.toLocaleString('es-CO')}</span>
-                                      </div>
-                                    </div>
-
-                                    {/* Barra de progreso de la meta */}
-                                    <div className="w-full h-3 bg-slate-950/80 rounded-full overflow-hidden border border-white/5 relative">
-                                      <motion.div 
-                                        initial={{ width: 0 }}
-                                        animate={{ width: `${Math.min(pct, 100)}%` }}
-                                        transition={{ duration: 0.5, ease: "easeOut" }}
-                                        className={`h-full rounded-full transition-colors ${progressColor}`}
-                                      />
-                                    </div>
-
-                                    <div className="flex justify-between items-center">
-                                      <span className="text-[10px] text-slate-500 font-medium">Cumplimiento</span>
-                                      <span className={`text-[11px] font-mono font-black ${textAccentColor}`}>{pct.toFixed(1)}%</span>
-                                    </div>
-                                  </div>
-
-                                  {!isCompleted && (
-                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                      {/* BLOQUE: PROYECCI√ìN FECHA ESTIMADA DE LOGRO */}
-                                      <div className="p-4 bg-indigo-950/30 border border-indigo-500/20 rounded-xl flex flex-col justify-between gap-2">
-                                        <div className="flex flex-col gap-1">
-                                          <div className="flex justify-between items-center">
-                                            <span className="text-[10px] font-black uppercase tracking-wider text-indigo-400 flex items-center gap-1">
-                                              <Calendar className="w-3.5 h-3.5" />
-                                              Fecha Estimada de Logro
-                                            </span>
-                                            <span className="text-[9px] font-mono text-indigo-300 font-bold">
-                                              {projBase.monthsLeft} meses rest.
-                                            </span>
-                                          </div>
-                                          
-                                          <div className="text-xs text-slate-300 font-medium mt-1">
-                                            Meta: <strong className="text-white font-mono">${targetAmount.toLocaleString('es-CO')}</strong>
-                                          </div>
-
-                                          <div className="flex items-center gap-1.5 text-indigo-300 font-bold text-xs mt-0.5">
-                                            <span className="text-indigo-400">‚Üì</span>
-                                            <span>Con tus aportes actuales la lograr√°s el</span>
-                                          </div>
-
-                                          <div className="text-sm font-black text-emerald-400 font-mono bg-emerald-500/10 px-2.5 py-1 rounded-lg border border-emerald-500/20 text-center mt-1">
-                                            {projBase.projectedDateStr}
-                                          </div>
-                                        </div>
-
-                                        <p className="text-[9px] text-slate-400 mt-1">
-                                          *Calculado con tasa de ahorro actual de ${projBase.baseMonthlyRate.toLocaleString('es-CO')}/mes.
-                                        </p>
-                                      </div>
-
-                                      {/* BLOQUE: APORTES AUTOM√ÅTICOS & APORTE R√ÅPIDO */}
-                                      <div className="p-4 bg-slate-950/60 border border-white/5 rounded-xl flex flex-col justify-between gap-2">
-                                        <div className="flex flex-col gap-1.5">
-                                          <div className="flex justify-between items-center">
-                                            <span className="text-[10px] font-black uppercase tracking-wider text-slate-300 flex items-center gap-1">
-                                              <RefreshCw className="w-3.5 h-3.5 text-emerald-400" />
-                                              Aportes Autom√°ticos Programados
-                                            </span>
-                                            <span className="text-[9px] text-emerald-400 font-bold bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
-                                              Activo
-                                            </span>
-                                          </div>
-
-                                          <div className="text-xs text-white font-bold flex items-center gap-1.5 mt-1">
-                                            <span>Cada {goal.autoContributionFrequency || 'quincena'}</span>
-                                            <span className="text-emerald-400 font-mono font-black">${(goal.autoContributionAmount || 100000).toLocaleString('es-CO')}</span>
-                                          </div>
-
-                                          <p className="text-[10px] text-slate-400 flex items-center gap-1">
-                                            <span className="text-indigo-400">‚Üì</span> Transferencia autom√°tica sugerida cada periodo
-                                          </p>
-                                        </div>
-
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            const autoAmt = goal.autoContributionAmount || 100000;
-                                            handleDepositToSavingsGoal(goal, autoAmt, 'Aporte autom√°tico recurrente ejecutado');
-                                          }}
-                                          className="w-full py-2 bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/30 text-indigo-300 hover:text-white rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 mt-1"
-                                        >
-                                          <Zap className="w-3.5 h-3.5 text-yellow-400" />
-                                          Ejecutar Aporte Autom√°tico (${(goal.autoContributionAmount || 100000).toLocaleString('es-CO')})
-                                        </button>
-                                      </div>
-                                    </div>
-                                  )}
-
-                                  {/* BLOQUE: SIMULADOR "WHAT-IF" ACELERADOR DE META */}
-                                  {!isCompleted && (
-                                    <div className="p-4 bg-slate-900/60 border border-white/5 rounded-xl flex flex-col gap-3">
-                                      <div className="flex justify-between items-center">
-                                        <span className="text-[10px] font-black uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
-                                          <Sparkles className="w-3.5 h-3.5" />
-                                          Simulador de Aceleraci√≥n de Meta
-                                        </span>
-                                        <span className="text-[9px] text-slate-500 font-mono">Simulaci√≥n en tiempo real</span>
-                                      </div>
-
-                                      <div className="flex items-center gap-2 flex-wrap">
-                                        <span className="text-[10px] text-slate-400 font-bold">Si aportas extra:</span>
-                                        {[20000, 50000, 100000, 200000].map((extra) => (
-                                          <button
-                                            key={extra}
-                                            type="button"
-                                            onClick={() => {
-                                              const current = goalSimExtraAmounts[goal.id] || 0;
-                                              setGoalSimExtraAmounts({
-                                                ...goalSimExtraAmounts,
-                                                [goal.id]: current === extra ? 0 : extra
-                                              });
-                                            }}
-                                            className={`px-2.5 py-1 rounded-lg border text-[10px] font-bold transition-all cursor-pointer ${
-                                              extraAmount === extra
-                                                ? 'bg-amber-500/20 border-amber-500/40 text-amber-300 scale-105'
-                                                : 'bg-slate-950/60 border-white/5 text-slate-400 hover:text-white'
-                                            }`}
-                                          >
-                                            +${extra.toLocaleString('es-CO')}
-                                          </button>
-                                        ))}
-                                      </div>
-
-                                      {/* Comparaci√≥n de resultados del simulador */}
-                                      {extraAmount > 0 ? (
-                                        <div className="p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl flex flex-col gap-1">
-                                          <div className="text-xs text-amber-200 font-bold flex items-center gap-1">
-                                            <span>üöÄ ¬°Si aportas ${extraAmount.toLocaleString('es-CO')} m√°s por mes!</span>
-                                          </div>
-                                          <p className="text-[11px] text-slate-300">
-                                            Terminar√°s <strong className="text-emerald-400 font-bold">{Math.max(0, projBase.monthsLeft - projSim.monthsLeft)} meses antes</strong>.
-                                            Alcanzar√°s tu meta el <strong className="text-emerald-300 font-mono">{projSim.projectedDateStr}</strong> en lugar del {projBase.projectedDateStr}.
-                                          </p>
-                                        </div>
-                                      ) : (
-                                        <div className="p-2.5 bg-slate-950/40 border border-white/5 rounded-lg text-[10px] text-slate-500 italic">
-                                          Selecciona un monto extra arriba para ver cu√°nto tiempo y meses ahorrar√°s en tu meta.
-                                        </div>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </motion.div>
-                )}
-
-                {activeModule === 'deudas' && (
-                  <motion.div
-                    key="module-deudas"
-                    initial={{ opacity: 0, y: 15 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: 15 }}
-                    transition={{ duration: 0.25 }}
-                    className="p-6 flex flex-col gap-6"
-                  >
-                    {/* ENCABEZADO DE SECCI√ìN CON BOT√ìN REGISTRAR */}
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900/40 border border-white/5 rounded-2xl p-5 shadow-lg">
-                      <div>
-                        <h3 className="text-sm font-black text-white tracking-wider uppercase flex items-center gap-2">
-                          <CreditCard className="w-4 h-4 text-emerald-400" />
-                          Control de Deudas y Obligaciones
-                        </h3>
-                        <p className="text-[11px] text-slate-400 mt-1">
-                          Simula estrategias de pago (Avalanche, Snowball), organiza el calendario de pagos de Agosto y monitorea intereses pagados.
-                        </p>
-                      </div>
-
-                      <button
-                        onClick={() => setIsAddDebtModalOpen(true)}
-                        className="bg-emerald-500 hover:bg-emerald-600 active:scale-[0.98] text-slate-950 text-xs font-extrabold px-5 py-3 rounded-xl shadow-lg hover:shadow-emerald-500/15 cursor-pointer flex items-center justify-center gap-2 transition-all shrink-0"
-                      >
-                        <Plus className="w-4 h-4 text-slate-950 stroke-[3px]" />
-                        Nueva Obligaci√≥n
-                      </button>
-                    </div>
-
-                    {/* KPI RESUMEN DE DEUDAS */}
-                    {(() => {
-                      const totalBalance = dbDebts.reduce((acc, d) => acc + (d.balance || 0), 0);
-                      const totalMinPayments = dbDebts.reduce((acc, d) => acc + (d.minPayment || 0), 0);
-                      const totalInterestsYear = dbDebts.reduce((acc, d) => acc + (d.interestPaidYear || 0), 0) || 1250000;
-                      
-                      // Estrategia Avalanche: Ordenar por inter√©s descendente
-                      const sortedAvalanche = [...dbDebts].sort((a, b) => (b.interestRate || 28) - (a.interestRate || 28));
-                      const topAvalancheDebt = sortedAvalanche[0] || { name: 'Tarjeta Visa', interestRate: 28, balance: 2400000 };
-                      
-                      // Estrategia Snowball: Ordenar por saldo ascendente
-                      const sortedSnowball = [...dbDebts].sort((a, b) => (a.balance || 0) - (b.balance || 0));
-                      const topSnowballDebt = sortedSnowball[0] || { name: 'Tarjeta Visa', balance: 2400000 };
-
-                      // Rec√°lculo del pago recomendado: Acelerador
-                      const extraPayment = debtExtraPayment || 300000;
-                      const monthsSaved = Math.max(1, Math.round((extraPayment / 300000) * 5));
-
-                      return (
-                        <div className="flex flex-col gap-6 w-full">
-                          {/* TARJETAS DE KPIS PRINCIPALES */}
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                            <div className="bg-slate-900/60 border border-white/5 rounded-2xl p-4 flex flex-col justify-between">
-                              <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider flex items-center gap-1.5">
-                                <CreditCard className="w-3.5 h-3.5 text-rose-400" />
-                                Deuda Total Pendiente
-                              </span>
-                              <span className="text-xl font-black text-rose-400 font-mono mt-2">
-                                ${totalBalance > 0 ? totalBalance.toLocaleString('es-CO') : '6.900.000'}
-                              </span>
-                              <span className="text-[10px] text-slate-500 mt-1">En {dbDebts.length || 2} obligaciones activas</span>
-                            </div>
-
-                            <div className="bg-slate-900/60 border border-white/5 rounded-2xl p-4 flex flex-col justify-between">
-                              <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider flex items-center gap-1.5">
-                                <Coins className="w-3.5 h-3.5 text-amber-400" />
-                                Intereses Pagados (A√±o)
-                              </span>
-                              <span className="text-xl font-black text-amber-400 font-mono mt-2">
-                                ${totalInterestsYear.toLocaleString('es-CO')}
-                              </span>
-                              <span className="text-[10px] text-slate-500 mt-1">Costo de financiamiento acumulado</span>
-                            </div>
-
-                            <div className="bg-slate-900/60 border border-white/5 rounded-2xl p-4 flex flex-col justify-between">
-                              <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider flex items-center gap-1.5">
-                                <Zap className="w-3.5 h-3.5 text-emerald-400" />
-                                Cuotas Mensuales M√≠nimas
-                              </span>
-                              <span className="text-xl font-black text-emerald-400 font-mono mt-2">
-                                ${totalMinPayments > 0 ? totalMinPayments.toLocaleString('es-CO') : '400.000'}
-                              </span>
-                              <span className="text-[10px] text-slate-500 mt-1">Compromiso mensual fijo</span>
-                            </div>
-                          </div>
-
-                          {/* SECCI√ìN 1: SIMULADORES ESTRAT√âGICOS (AVALANCHE Y SNOWBALL) */}
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            {/* SIMULADOR AVALANCHE */}
-                            <div className="bg-gradient-to-br from-slate-900/90 via-slate-900 to-rose-950/20 border border-rose-500/20 rounded-2xl p-5 flex flex-col gap-3 relative overflow-hidden shadow-lg">
-                              <div className="flex items-center justify-between">
-                                <div className="flex items-center gap-2">
-                                  <div className="p-2 rounded-xl bg-rose-500/10 text-rose-400 border border-rose-500/20">
-                                    <Zap className="w-4 h-4 fill-rose-500/20" />
-                                  </div>
-                                  <div>
-                                    <h4 className="text-sm font-bold text-white tracking-wide">Simulador Avalanche</h4>
-                                    <p className="text-[10px] text-slate-400">Prioriza la deuda con mayor tasa de inter√©s</p>
-                                  </div>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => setDebtShowAvalanche(!debtShowAvalanche)}
-                                  className="px-3 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 text-[11px] font-bold border border-white/10 transition-all cursor-pointer flex items-center gap-1"
-                                >
-                                  {debtShowAvalanche ? 'Ocultar' : 'Mostrar'}
-                                  {debtShowAvalanche ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                                </button>
-                              </div>
-
-                              {debtShowAvalanche && (
-                                <div className="mt-1 flex flex-col gap-3 pt-3 border-t border-white/10">
-                                  <div className="bg-slate-950/70 border border-rose-500/30 rounded-xl p-3.5 flex flex-col gap-1.5">
-                                    <div className="flex items-center justify-between text-xs">
-                                      <span className="text-slate-400 font-bold uppercase tracking-wider text-[10px]">Paga primero</span>
-                                      <span className="text-rose-400 font-extrabold font-mono bg-rose-500/10 px-2.5 py-0.5 rounded-full border border-rose-500/30">
-                                        {topAvalancheDebt.name}
-                                      </span>
-                                    </div>
-                                    <p className="text-xs text-slate-200 mt-1">
-                                      Ahorrar√°s <strong className="text-emerald-400 font-black text-sm">${(480000).toLocaleString('es-CO')}</strong> en intereses.
-                                    </p>
-                                  </div>
-                                  <p className="text-[11px] text-slate-400 leading-relaxed">
-                                    Al liquidar deudas de mayor tasa primero ({topAvalancheDebt.interestRate || 28}% E.A.), eliminas los cargos financieros m√°s agresivos r√°pidamente.
-                                  </p>
-                                </div>
-                              )}
-                            </div>
-
-                            {/* SIMULADOR SNOWBALL */}
-                            <div className="bg-gradient-to-br from-slate-900/90 via-slate-900 to-sky-950/20 border border-sky-500/20 rounded-2xl p-5 flex flex-col gap-3 relative overflow-hidden shadow-lg">
-                              <div className="flex items-center justify-between">
-                                <div className="flex items-center gap-2">
-                                  <div className="p-2 rounded-xl bg-sky-500/10 text-sky-400 border border-sky-500/20">
-                                    <Target className="w-4 h-4" />
-                                  </div>
-                                  <div>
-                                    <h4 className="text-sm font-bold text-white tracking-wide">Simulador Snowball</h4>
-                                    <p className="text-[10px] text-slate-400">Liquida del saldo menor al mayor</p>
-                                  </div>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => setDebtShowSnowball(!debtShowSnowball)}
-                                  className="px-3 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 text-[11px] font-bold border border-white/10 transition-all cursor-pointer flex items-center gap-1"
-                                >
-                                  {debtShowSnowball ? 'Ocultar' : 'Mostrar'}
-                                  {debtShowSnowball ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                                </button>
-                              </div>
-
-                              {debtShowSnowball && (
-                                <div className="mt-1 flex flex-col gap-3 pt-3 border-t border-white/10">
-                                  <div className="bg-slate-950/70 border border-sky-500/30 rounded-xl p-3.5 flex flex-col gap-1.5">
-                                    <div className="flex items-center justify-between text-xs">
-                                      <span className="text-slate-400 font-bold uppercase tracking-wider text-[10px]">Estrategia</span>
-                                      <span className="text-sky-300 font-bold bg-sky-500/10 px-2.5 py-0.5 rounded-full border border-sky-500/30">
-                                        Bola de Nieve
-                                      </span>
-                                    </div>
-                                    <p className="text-xs text-sky-200 font-bold mt-1">
-                                      Liquida primero las deudas peque√±as.
-                                    </p>
-                                  </div>
-                                  <p className="text-[11px] text-slate-400 leading-relaxed">
-                                    Al saldar primero la obligaci√≥n menor ({topSnowballDebt.name}), liberas flujo de caja e impulsas tu motivaci√≥n con victorias financieras r√°pidas.
-                                  </p>
-                                </div>
-                              )}
-                            </div>
-                          </div>
-
-                          {/* SECCI√ìN 2: CALENDARIO DE PAGOS (AGOSTO) E INTERESES */}
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            {/* CALENDARIO PR√ìXIMOS PAGOS - AGOSTO */}
-                            <div className="bg-slate-900/60 border border-white/5 rounded-2xl p-5 flex flex-col gap-4">
-                              <div className="flex items-center justify-between">
-                                <div className="flex items-center gap-2">
-                                  <div className="p-2 rounded-xl bg-purple-500/10 text-purple-400 border border-purple-500/20">
-                                    <CalendarDays className="w-4 h-4" />
-                                  </div>
-                                  <div>
-                                    <h4 className="text-sm font-bold text-white tracking-wide">Calendario</h4>
-                                    <p className="text-[10px] text-slate-400">Pr√≥ximos pagos programados</p>
-                                  </div>
-                                </div>
-                                <span className="text-xs font-black bg-purple-500/20 text-purple-300 px-3 py-1 rounded-full border border-purple-500/30 font-mono">
-                                  Agosto
-                                </span>
-                              </div>
-
-                              <div className="flex flex-col gap-2.5">
-                                {dbDebts.length === 0 ? (
-                                  <>
-                                    <div className="bg-slate-950/60 border border-white/5 rounded-xl p-3 flex justify-between items-center text-xs">
-                                      <div className="flex items-center gap-2.5">
-                                        <div className="w-2 h-2 rounded-full bg-amber-400" />
-                                        <div>
-                                          <p className="font-bold text-white">Tarjeta Visa</p>
-                                          <p className="text-[10px] text-slate-400">Vence: 15 de Agosto</p>
-                                        </div>
-                                      </div>
-                                      <span className="font-mono font-bold text-amber-300">$180.000</span>
-                                    </div>
-                                    <div className="bg-slate-950/60 border border-white/5 rounded-xl p-3 flex justify-between items-center text-xs">
-                                      <div className="flex items-center gap-2.5">
-                                        <div className="w-2 h-2 rounded-full bg-emerald-400" />
-                                        <div>
-                                          <p className="font-bold text-white">Cr√©dito Libre Inversi√≥n</p>
-                                          <p className="text-[10px] text-slate-400">Vence: 28 de Agosto</p>
-                                        </div>
-                                      </div>
-                                      <span className="font-mono font-bold text-emerald-300">$220.000</span>
-                                    </div>
-                                  </>
-                                ) : (
-                                  dbDebts.map((d) => (
-                                    <div key={d.id} className="bg-slate-950/60 border border-white/5 rounded-xl p-3 flex justify-between items-center text-xs">
-                                      <div className="flex items-center gap-2.5">
-                                        <div className="w-2 h-2 rounded-full bg-emerald-400" />
-                                        <div>
-                                          <p className="font-bold text-white">{d.name}</p>
-                                          <p className="text-[10px] text-slate-400">
-                                            Vence: {d.dueDate ? formatDueDateSpanish(d.dueDate) : 'Agosto'}
-                                          </p>
-                                        </div>
-                                      </div>
-                                      <div className="flex items-center gap-3">
-                                        <span className="font-mono font-bold text-emerald-300">${(d.minPayment || 0).toLocaleString('es-CO')}</span>
-                                        <button
-                                          type="button"
-                                          onClick={() => setDebtPayModal(d)}
-                                          className="bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 text-[10px] font-bold px-2.5 py-1 rounded-lg border border-emerald-500/20 transition-all cursor-pointer"
-                                        >
-                                          Abonar
-                                        </button>
-                                      </div>
-                                    </div>
-                                  ))
-                                )}
-                              </div>
-                            </div>
-
-                            {/* DESGLOSE DE INTERESES */}
-                            <div className="bg-slate-900/60 border border-white/5 rounded-2xl p-5 flex flex-col justify-between gap-4">
-                              <div className="flex items-center justify-between">
-                                <div className="flex items-center gap-2">
-                                  <div className="p-2 rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                                    <Coins className="w-4 h-4" />
-                                  </div>
-                                  <div>
-                                    <h4 className="text-sm font-bold text-white tracking-wide">Intereses</h4>
-                                    <p className="text-[10px] text-slate-400">Acumulado del periodo actual</p>
-                                  </div>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => setDebtShowInterests(!debtShowInterests)}
-                                  className="px-3 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 text-[11px] font-bold border border-white/10 transition-all cursor-pointer flex items-center gap-1"
-                                >
-                                  {debtShowInterests ? 'Ocultar' : 'Mostrar'}
-                                  {debtShowInterests ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                                </button>
-                              </div>
-
-                              {debtShowInterests && (
-                                <div className="bg-slate-950/70 border border-amber-500/20 rounded-xl p-4 flex flex-col gap-2">
-                                  <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">
-                                    Intereses pagados este a√±o
-                                  </span>
-                                  <span className="text-2xl font-black text-amber-400 font-mono">
-                                    ${totalInterestsYear.toLocaleString('es-CO')}
-                                  </span>
-                                  <p className="text-[11px] text-slate-400 mt-1">
-                                    Reducir las tasas mediante compras de cartera o aportes extra protege tu patrimonio.
-                                  </p>
-                                </div>
-                              )}
-                            </div>
-                          </div>
-
-                          {/* SECCI√ìN 3: PAGO RECOMENDADO Y SIMULADOR DE ABONOS EXTRAS */}
-                          <div className="bg-gradient-to-r from-emerald-950/40 via-slate-900 to-slate-900 border border-emerald-500/30 rounded-2xl p-6 flex flex-col gap-4 shadow-xl relative overflow-hidden">
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-white/10">
-                              <div className="flex items-center gap-2.5">
-                                <div className="p-2.5 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                                  <Sparkles className="w-5 h-5 fill-emerald-500/20" />
-                                </div>
-                                <div>
-                                  <h4 className="text-base font-black text-white tracking-wide">Pago recomendado</h4>
-                                  <p className="text-xs text-slate-300 mt-0.5">
-                                    Si pagas <strong className="text-emerald-400 font-black font-mono">${extraPayment.toLocaleString('es-CO')}</strong> extras terminar√°s <strong className="text-emerald-300 font-black">{monthsSaved} meses antes</strong>.
-                                  </p>
-                                </div>
-                              </div>
-                            </div>
-
-                            <div className="flex flex-col gap-3">
-                              <span className="text-xs text-slate-400 font-bold">Selecciona o simula un abono adicional mensual:</span>
-                              <div className="flex items-center gap-2 flex-wrap">
-                                {[100000, 200000, 300000, 500000].map((amt) => (
-                                  <button
-                                    key={amt}
-                                    type="button"
-                                    onClick={() => setDebtExtraPayment(amt)}
-                                    className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                                      extraPayment === amt
-                                        ? 'bg-emerald-500 text-slate-950 border-emerald-400 scale-105 shadow-md shadow-emerald-500/20'
-                                        : 'bg-slate-950/60 border-white/10 text-slate-300 hover:bg-white/10'
-                                    }`}
-                                  >
-                                    +${amt.toLocaleString('es-CO')}
-                                  </button>
-                                ))}
-                              </div>
-
-                              <div className="bg-slate-950/60 border border-white/5 rounded-xl p-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-                                <div>
-                                  <p className="text-xs text-slate-200 font-medium">
-                                    Con este aporte extra de <strong className="text-emerald-400 font-mono">${extraPayment.toLocaleString('es-CO')}</strong> mensuales, acelerar√°s la amortizaci√≥n del capital y reducir√°s dr√°sticamente los intereses generados.
-                                  </p>
-                                </div>
-                                <div className="shrink-0 text-right bg-emerald-500/10 border border-emerald-500/20 px-4 py-2 rounded-xl">
-                                  <span className="text-[10px] text-slate-400 font-bold block uppercase">Tiempo Ahorrado</span>
-                                  <span className="text-sm font-black text-emerald-400 font-mono">{monthsSaved} meses antes</span>
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* LISTADO DE OBLIGACIONES Y ACCIONES */}
-                          <div className="flex flex-col gap-4 w-full">
-                            <div className="flex justify-between items-center pb-2">
-                              <div>
-                                <h3 className="text-sm font-bold text-white tracking-wide">Tus Obligaciones Registradas</h3>
-                                <p className="text-[10px] text-slate-400 mt-0.5">Control individual, cuotas y abonos directos.</p>
-                              </div>
-                              <span className="text-[10px] font-mono bg-slate-800 text-slate-300 px-2.5 py-1 rounded-full border border-white/5">
-                                Total: {dbDebts.length}
-                              </span>
-                            </div>
-
-                            {dbDebts.length === 0 ? (
-                              <div className="bg-slate-900/40 border border-dashed border-white/10 rounded-2xl p-8 text-center flex flex-col items-center gap-3">
-                                <CreditCard className="w-8 h-8 text-slate-500 stroke-[1.5]" />
-                                <p className="text-xs text-slate-300 font-bold">Sin obligaciones personalizadas en base de datos.</p>
-                                <p className="text-[11px] text-slate-500">Puedes agregar tus tarjetas o cr√©ditos con el bot√≥n superior "Nueva Obligaci√≥n".</p>
-                              </div>
-                            ) : (
-                              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                {dbDebts.map((debt) => {
-                                  const daysLeft = calculateDaysLeft(debt.dueDate);
-                                  
-                                  let warningBg = "bg-slate-950/60 border-white/5";
-                                  let warningText = "text-slate-400";
-                                  let alarmStatus = null;
-
-                                  if (daysLeft !== null) {
-                                    if (daysLeft < 0) {
-                                      warningBg = "bg-red-500/10 border-red-500/20";
-                                      warningText = "text-red-400";
-                                      alarmStatus = `üî¥ Vencido hace ${Math.abs(daysLeft)} d√≠as`;
-                                    } else if (daysLeft === 0) {
-                                      warningBg = "bg-red-500/10 border-red-500/20";
-                                      warningText = "text-red-400 font-bold animate-pulse";
-                                      alarmStatus = `‚ö° Vence hoy`;
-                                    } else if (daysLeft <= 5) {
-                                      warningBg = "bg-amber-500/10 border-amber-500/20";
-                                      warningText = "text-amber-400 font-semibold";
-                                      alarmStatus = `‚ö†Ô∏è Te faltan ${daysLeft} d√≠as para pagar`;
-                                    } else {
-                                      warningBg = "bg-emerald-500/5 border-emerald-500/10";
-                                      warningText = "text-emerald-400";
-                                      alarmStatus = `üìÖ Te faltan ${daysLeft} d√≠as para pagar`;
-                                    }
-                                  }
-
-                                  const isEditing = editingDebtId === debt.id;
-
-                                  return (
-                                    <div 
-                                      key={debt.id} 
-                                      className="bg-white/5 border border-white/10 rounded-2xl p-5 flex flex-col gap-4 relative overflow-hidden group hover:border-white/15 transition-all"
-                                    >
-                                      {/* Encabezado de la Deuda */}
-                                      <div className="flex justify-between items-start gap-2">
-                                        <div className="flex items-center gap-2.5">
-                                          <div className={`p-2 rounded-xl bg-slate-900 ${
-                                            debt.type === 'card' ? 'text-blue-400' : 'text-purple-400'
-                                          }`}>
-                                            {debt.type === 'card' ? (
-                                              <CreditCard className="w-4 h-4" />
-                                            ) : (
-                                              <Building2 className="w-4 h-4" />
-                                            )}
-                                          </div>
-                                          <div>
-                                            <h4 className="text-xs font-bold text-white tracking-wide">{debt.name}</h4>
-                                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
-                                              <p className="text-[10px] text-slate-500 uppercase font-bold tracking-wider">
-                                                {debt.type === 'card' ? 'Tarjeta de Cr√©dito' : 'Pr√©stamo / Otro'}
-                                              </p>
-                                              <span className="text-emerald-400 font-mono text-[10px] font-bold">
-                                                {debt.interestRate || 28}% E.A.
-                                              </span>
-                                            </div>
-                                          </div>
-                                        </div>
-
-                                        {/* Botones de acci√≥n */}
-                                        <div className="flex items-center gap-1.5 opacity-80 group-hover:opacity-100 transition-opacity">
-                                          <button
-                                            onClick={() => setDebtPayModal(debt)}
-                                            className="px-2.5 py-1 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/20 rounded-lg text-[10px] font-bold transition-all cursor-pointer"
-                                            title="Abonar a esta deuda"
-                                          >
-                                            Abonar
-                                          </button>
-                                          <button
-                                            onClick={() => {
-                                              if (isEditing) {
-                                                setEditingDebtId(null);
-                                              } else {
-                                                setEditingDebtId(debt.id);
-                                                setEditingDebtBalance(String(debt.balance));
-                                                setEditingDebtOriginal(String(debt.originalDebt || debt.balance));
-                                                setEditingDebtMinPayment(String(debt.minPayment));
-                                                setEditingDebtDueDate(debt.dueDate);
-                                                setEditingDebtStartDate(debt.fechaInicio || (debt.fechaCreacion ? debt.fechaCreacion.split('T')[0] : ''));
-                                                setEditingDebtInterestRate(String(debt.interestRate || 28));
-                                              }
-                                            }}
-                                            className="p-1.5 hover:bg-white/5 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
-                                            title="Editar obligaci√≥n"
-                                          >
-                                            <Edit2 className="w-3.5 h-3.5" />
-                                          </button>
-                                          <button
-                                            onClick={() => handleDeleteDebt(debt.id)}
-                                            className="p-1.5 hover:bg-red-500/10 text-slate-400 hover:text-red-400 rounded-lg transition-colors cursor-pointer"
-                                            title="Eliminar"
-                                          >
-                                            <Trash2 className="w-3.5 h-3.5" />
-                                          </button>
-                                        </div>
-                                      </div>
-
-                                      {/* Indicador Alerta de Pago */}
-                                      {alarmStatus && (
-                                        <div className={`py-2 px-3.5 rounded-xl border text-center text-xs ${warningBg} ${warningText} flex items-center justify-center gap-2 font-medium`}>
-                                          <span>{alarmStatus}</span>
-                                        </div>
-                                      )}
-
-                                      {/* Datos del Balance */}
-                                      {!isEditing ? (
-                                        <div className="flex flex-col gap-3.5 bg-slate-950/40 border border-white/5 rounded-xl p-4">
-                                          <div className="grid grid-cols-2 gap-3">
-                                            <div className="flex flex-col">
-                                              <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">Monto Original</span>
-                                              <span className="text-xs font-bold text-slate-300 font-mono mt-0.5">
-                                                ${(debt.originalDebt || debt.balance).toLocaleString('es-CO')}
-                                              </span>
-                                            </div>
-                                            <div className="flex flex-col">
-                                              <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">Pago M√≠nimo/Cuota</span>
-                                              <span className="text-xs font-bold text-slate-300 font-mono mt-0.5">
-                                                ${debt.minPayment.toLocaleString('es-CO')}
-                                              </span>
-                                            </div>
-                                          </div>
-
-                                          <div className="border-t border-white/5 pt-3 grid grid-cols-2 gap-3">
-                                            <div className="flex flex-col">
-                                              <span className="text-[10px] text-rose-400 font-bold uppercase tracking-wider">Deuda Actual</span>
-                                              <span className="text-base font-black text-rose-400 font-mono mt-0.5">
-                                                ${debt.balance.toLocaleString('es-CO')}
-                                              </span>
-                                            </div>
-                                            <div className="flex flex-col">
-                                              <span className="text-[10px] text-emerald-400 font-bold uppercase tracking-wider">Total Pagado</span>
-                                              <span className="text-base font-black text-emerald-400 font-mono mt-0.5">
-                                                ${Math.max(0, (debt.originalDebt || debt.balance) - debt.balance).toLocaleString('es-CO')}
-                                              </span>
-                                            </div>
-                                          </div>
-
-                                          {/* Barra de progreso de pago */}
-                                          {(() => {
-                                            const orig = debt.originalDebt || debt.balance;
-                                            const paid = Math.max(0, orig - debt.balance);
-                                            const pct = orig > 0 ? Math.min(100, Math.round((paid / orig) * 100)) : 0;
-                                            return (
-                                              <div className="flex flex-col gap-1.5 mt-1">
-                                                <div className="flex justify-between text-[10px] font-bold">
-                                                  <span className="text-slate-500 uppercase tracking-wider">Progreso de Amortizaci√≥n</span>
-                                                  <span className="text-emerald-400 font-mono">{pct}% Pagado</span>
-                                                </div>
-                                                <div className="w-full bg-slate-900 h-2 rounded-full overflow-hidden border border-white/5">
-                                                  <div 
-                                                    className="bg-emerald-500 h-full rounded-full transition-all duration-500" 
-                                                    style={{ width: `${pct}%` }}
-                                                  />
-                                                </div>
-                                              </div>
-                                            );
-                                          })()}
-                                        </div>
-                                      ) : (
-                                        <div className="flex flex-col gap-3 bg-slate-950/80 border border-white/10 rounded-xl p-3">
-                                          <p className="text-[10px] text-slate-400 font-bold pb-1.5 border-b border-white/5">Editar valores</p>
-                                          <div className="grid grid-cols-2 gap-2">
-                                            <div className="flex flex-col gap-1">
-                                              <span className="text-[9px] text-slate-400 font-bold">Monto Original</span>
-                                              <div className="relative font-sans">
-                                                <span className="absolute left-2.5 top-1.5 text-slate-500 text-[10px] font-bold">$</span>
-                                                <input
-                                                  type="text"
-                                                  inputMode="numeric"
-                                                  value={editingDebtOriginal}
-                                                  onChange={(e) => setEditingDebtOriginal(formatNumberMask(e.target.value))}
-                                                  className="w-full bg-slate-900 border border-white/10 rounded-lg py-1 pl-6 pr-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                                                />
-                                              </div>
-                                            </div>
-
-                                            <div className="flex flex-col gap-1">
-                                              <span className="text-[9px] text-slate-400 font-bold">Saldo Actual</span>
-                                              <div className="relative font-sans">
-                                                <span className="absolute left-2.5 top-1.5 text-slate-500 text-[10px] font-bold">$</span>
-                                                <input
-                                                  type="text"
-                                                  inputMode="numeric"
-                                                  value={editingDebtBalance}
-                                                  onChange={(e) => setEditingDebtBalance(formatNumberMask(e.target.value))}
-                                                  className="w-full bg-slate-900 border border-white/10 rounded-lg py-1 pl-6 pr-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                                                />
-                                              </div>
-                                            </div>
-
-                                            <div className="flex flex-col gap-1">
-                                              <span className="text-[9px] text-slate-400 font-bold">Cuota/M√≠nimo</span>
-                                              <div className="relative font-sans">
-                                                <span className="absolute left-2.5 top-1.5 text-slate-500 text-[10px] font-bold">$</span>
-                                                <input
-                                                  type="text"
-                                                  inputMode="numeric"
-                                                  value={editingDebtMinPayment}
-                                                  onChange={(e) => setEditingDebtMinPayment(formatNumberMask(e.target.value))}
-                                                  className="w-full bg-slate-900 border border-white/10 rounded-lg py-1 pl-6 pr-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                                                />
-                                              </div>
-                                            </div>
-
-                                            <div className="flex flex-col gap-1">
-                                              <span className="text-[9px] text-slate-400 font-bold">Tasa E.A. (%)</span>
-                                              <input
-                                                type="number"
-                                                value={editingDebtInterestRate}
-                                                onChange={(e) => setEditingDebtInterestRate(e.target.value)}
-                                                className="w-full bg-slate-900 border border-white/10 rounded-lg py-1 px-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                                              />
-                                            </div>
-
-                                            <div className="flex flex-col gap-1">
-                                              <span className="text-[9px] text-slate-400 font-bold">Vencimiento</span>
-                                              <input
-                                                type="date"
-                                                value={editingDebtDueDate}
-                                                onChange={(e) => setEditingDebtDueDate(e.target.value)}
-                                                className="w-full bg-slate-900 border border-white/10 rounded-lg py-1 px-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500 h-[26px]"
-                                              />
-                                            </div>
-                                          </div>
-
-                                          <div className="flex gap-2 mt-1">
-                                            <button
-                                              type="button"
-                                              onClick={() => setEditingDebtId(null)}
-                                              className="flex-1 bg-white/5 hover:bg-white/10 text-white rounded-lg py-1.5 text-[10px] font-semibold transition-all cursor-pointer border border-white/10"
-                                            >
-                                              Cancelar
-                                            </button>
-                                            <button
-                                              type="button"
-                                              disabled={editingDebtLoading}
-                                              onClick={() => handleUpdateDebt(debt.id)}
-                                              className="flex-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-lg py-1.5 text-[10px] font-bold transition-all flex items-center justify-center gap-1 cursor-pointer"
-                                            >
-                                              {editingDebtLoading ? (
-                                                <Loader2 className="w-3 h-3 animate-spin" />
-                                              ) : (
-                                                'Guardar'
-                                              )}
-                                            </button>
-                                          </div>
-                                        </div>
-                                      )}
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })()}
-                  </motion.div>
-                )}
-
-              </AnimatePresence>
-            </div>
-
-            {/* FOOTER GENERAL DE LA APP */}
-            <footer className="border-t border-white/5 bg-slate-950/10 py-4 text-center text-[10px] text-slate-600 shrink-0 mt-auto">
-              Contabilid-App ¬© 2026 ‚Ä¢ Dise√±ado con TypeScript, React y Firebase Firestore
-            </footer>
-          </main>
-
-          {/* MODAL GLOBAL PARA REGISTRAR NUEVO MOVIMIENTO */}
-          <AnimatePresence>
-            {showNewTxModal && (
-              <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95, y: 15 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.95, y: 15 }}
-                  className="bg-[#0f172a] border border-white/10 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl flex flex-col max-h-[90vh]"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {/* Encabezado del Modal */}
-                  <div className="px-6 py-4 border-b border-white/5 flex justify-between items-center bg-slate-900/40">
-                    <div>
-                      <h4 className="font-black text-white text-sm tracking-wider uppercase flex items-center gap-2">
-                        <Plus className="w-4 h-4 text-emerald-400" />
-                        Registrar Movimiento
-                      </h4>
-                      <p className="text-[10px] text-slate-400 mt-0.5">Ingresa los detalles para registrar un flujo financiero real</p>
-                    </div>
-                    <button 
-                      onClick={() => setShowNewTxModal(false)}
-                      className="p-1.5 hover:bg-white/10 text-slate-400 hover:text-white rounded-xl transition-all cursor-pointer"
-                    >
-                      <Plus className="w-4 h-4 rotate-45" />
-                    </button>
-                  </div>
-
-                  {/* Formulario del Modal */}
-                  <form onSubmit={handleCreateNewTx} className="flex-1 overflow-y-auto p-6 flex flex-col gap-4">
-                    
-                    {/* Selector de Tipo (Segmented Control) */}
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-400 mb-2 uppercase tracking-wide">Tipo de Movimiento</label>
-                      <div className="grid grid-cols-3 gap-1.5 bg-slate-950/60 p-1 rounded-xl border border-white/5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setNewTxType('expense');
-                            setNewTxCategory(categories.expense[0]);
-                          }}
-                          className={`py-2 text-[11px] font-bold rounded-lg transition-all cursor-pointer text-center ${
-                            newTxType === 'expense'
-                              ? 'bg-red-500/10 border border-red-500/20 text-red-400 shadow-inner'
-                              : 'text-slate-400 hover:text-slate-200 hover:bg-white/5 border border-transparent'
-                          }`}
-                        >
-                          Gasto / Egreso
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setNewTxType('income');
-                            setNewTxCategory(categories.income[0]);
-                          }}
-                          className={`py-2 text-[11px] font-bold rounded-lg transition-all cursor-pointer text-center ${
-                            newTxType === 'income'
-                              ? 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 shadow-inner'
-                              : 'text-slate-400 hover:text-slate-200 hover:bg-white/5 border border-transparent'
-                          }`}
-                        >
-                          Ingreso
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setNewTxType('transfer');
-                            setNewTxCategory('Transferencia');
-                          }}
-                          className={`py-2 text-[11px] font-bold rounded-lg transition-all cursor-pointer text-center ${
-                            newTxType === 'transfer'
-                              ? 'bg-blue-500/10 border border-blue-500/20 text-blue-400 shadow-inner'
-                              : 'text-slate-400 hover:text-slate-200 hover:bg-white/5 border border-transparent'
-                          }`}
-                        >
-                          Transferencia
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Fila: Cuentas */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      {/* Cuenta Origen / Cuenta */}
-                      <div>
-                        <label className="block text-[10px] font-semibold text-slate-400 mb-1.5 uppercase">
-                          {newTxType === 'transfer' ? 'Cuenta de Origen' : 'Cuenta'}
-                        </label>
-                        <select
-                          value={newTxAccountId}
-                          onChange={(e) => setNewTxAccountId(e.target.value)}
-                          className="w-full bg-slate-950/40 border border-white/10 rounded-xl py-2 px-3 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
-                        >
-                          {accounts.length === 0 && <option value="">Crear cuenta primero...</option>}
-                          {accounts.map(a => (
-                            <option key={a.id} value={a.id}>{a.nombre} (${a.saldo.toFixed(2)})</option>
-                          ))}
-                        </select>
-                      </div>
-
-                      {/* Cuenta Destino (solo para Transferencia) */}
-                      {newTxType === 'transfer' ? (
-                        <div>
-                          <label className="block text-[10px] font-semibold text-slate-400 mb-1.5 uppercase">Cuenta de Destino</label>
-                          <select
-                            value={newTxTargetAccountId}
-                            onChange={(e) => setNewTxTargetAccountId(e.target.value)}
-                            className="w-full bg-slate-950/40 border border-white/10 rounded-xl py-2 px-3 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
-                          >
-                            {accounts.length === 0 && <option value="">Crear cuenta primero...</option>}
-                            {accounts.map(a => (
-                              <option key={a.id} value={a.id}>{a.nombre} (${a.saldo.toFixed(2)})</option>
-                            ))}
-                          </select>
-                        </div>
-                      ) : (
-                        /* Categor√≠a (solo para Ingreso / Gasto) */
-                        <div>
-                          <label className="block text-[10px] font-semibold text-slate-400 mb-1.5 uppercase">Categor√≠a</label>
-                          <select
-                            value={newTxCategory}
-                            onChange={(e) => setNewTxCategory(e.target.value)}
-                            className="w-full bg-slate-950/40 border border-white/10 rounded-xl py-2 px-3 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
-                          >
-                            {newTxType === 'income' ? (
-                              categories.income.map(c => <option key={c} value={c}>{c}</option>)
-                            ) : (
-                              categories.expense.map(c => <option key={c} value={c}>{c}</option>)
-                            )}
-                          </select>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Fila: Valor y Fecha */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <label className="block text-[10px] font-semibold text-slate-400 mb-1.5 uppercase">Monto / Valor ($)</label>
-                        <div className="relative">
-                          <span className="absolute left-3 top-2 text-slate-500 text-xs font-bold">$</span>
-                          <input 
-                            type="text"
-                            inputMode="numeric"
-                            required
-                            placeholder="0"
-                            value={newTxAmount}
-                            onChange={(e) => setNewTxAmount(formatNumberMask(e.target.value))}
-                            className="w-full bg-slate-950/40 border border-white/10 rounded-xl py-2 pl-7 pr-3 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                          />
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-[10px] font-semibold text-slate-400 mb-1.5 uppercase">Fecha</label>
-                        <input 
-                          type="date"
-                          required
-                          value={newTxDate}
-                          onChange={(e) => setNewTxDate(e.target.value)}
-                          className="w-full bg-slate-950/40 border border-white/10 rounded-xl py-2 px-3 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Notas / Descripci√≥n */}
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-400 mb-1.5 uppercase">Notas / Descripci√≥n</label>
-                      <input 
-                        type="text"
-                        placeholder={newTxType === 'transfer' ? 'Ej: Traspaso mensual de ahorros' : 'Ej: Compra de supermercado o factura'}
-                        value={newTxNotes}
-                        onChange={(e) => setNewTxNotes(e.target.value)}
-                        className="w-full bg-slate-950/40 border border-white/10 rounded-xl py-2 px-3 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                      />
-                    </div>
-
-                    {/* Etiquetas (Tags) */}
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-400 mb-1.5 uppercase">Etiquetas (Opcional)</label>
-                      <div className="flex flex-wrap items-center gap-1.5 mb-2">
-                        {newTxTags.map(tag => (
-                          <span key={tag} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-blue-500/15 text-blue-300 border border-blue-500/30">
-                            <span>{tag}</span>
-                            <button type="button" onClick={() => handleRemoveTag(tag)} className="hover:text-red-400 cursor-pointer">√ó</button>
-                          </span>
-                        ))}
-                      </div>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          placeholder="Ej: #Trabajo, #Viaje, #Proyecto"
-                          value={newTxTagInput}
-                          onChange={(e) => setNewTxTagInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              handleAddTag();
-                            }
-                          }}
-                          className="flex-1 bg-slate-950/40 border border-white/10 rounded-xl py-1.5 px-3 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleAddTag()}
-                          className="px-3 py-1.5 bg-blue-500/20 hover:bg-blue-500/30 text-blue-300 border border-blue-500/30 rounded-xl text-xs font-bold transition-all cursor-pointer"
-                        >
-                          + Agregar
-                        </button>
-                      </div>
-                      <div className="flex items-center gap-1.5 mt-1.5 text-[9px] text-slate-500 flex-wrap">
-                        <span>Sugerencias:</span>
-                        {['#Trabajo', '#Viaje', '#Proyecto', '#Restaurante', '#Mascota', '#Hogar'].map(sug => (
-                          <button
-                            type="button"
-                            key={sug}
-                            onClick={() => handleAddTag(sug)}
-                            className="hover:text-slate-300 underline cursor-pointer"
-                          >
-                            {sug}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Ubicaci√≥n (Establecimiento, Ciudad, GPS) */}
-                    <div className="bg-slate-950/30 p-3 rounded-xl border border-white/5 flex flex-col gap-2.5">
-                      <div className="flex items-center justify-between">
-                        <label className="text-[10px] font-semibold text-slate-400 uppercase flex items-center gap-1.5">
-                          <MapPin className="w-3.5 h-3.5 text-rose-400" />
-                          <span>Ubicaci√≥n del Gasto / Ingreso</span>
-                        </label>
-                        <button
-                          type="button"
-                          onClick={handleGetCurrentLocation}
-                          className="text-[9px] font-bold text-rose-400 hover:text-rose-300 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 px-2 py-0.5 rounded-lg transition-all cursor-pointer flex items-center gap-1"
-                        >
-                          <MapPin className="w-2.5 h-2.5" />
-                          <span>{newTxGps ? 'üìç GPS Capturado' : 'Obtener GPS'}</span>
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                        <input
-                          type="text"
-                          placeholder="Lugar (Ej: Centro Comercial, √âxito)"
-                          value={newTxLocationName}
-                          onChange={(e) => setNewTxLocationName(e.target.value)}
-                          className="bg-slate-950/60 border border-white/10 rounded-xl py-1.5 px-3 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Ciudad (Ej: Medell√≠n, Bogot√°)"
-                          value={newTxLocationCity}
-                          onChange={(e) => setNewTxLocationCity(e.target.value)}
-                          className="bg-slate-950/60 border border-white/10 rounded-xl py-1.5 px-3 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Movimiento Dividido (Split) */}
-                    {newTxType !== 'transfer' && (
-                      <div className="bg-slate-950/40 p-3 rounded-xl border border-white/5 flex flex-col gap-2.5">
-                        <div className="flex items-center justify-between">
-                          <label className="text-[10px] font-semibold text-slate-300 uppercase flex items-center gap-1.5 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={newTxIsSplit}
-                              onChange={(e) => setNewTxIsSplit(e.target.checked)}
-                              className="rounded border-white/20 text-emerald-500 focus:ring-emerald-500 bg-slate-900 cursor-pointer"
-                            />
-                            <Split className="w-3.5 h-3.5 text-amber-400" />
-                            <span>Dividir movimiento entre varias categor√≠as</span>
-                          </label>
-                        </div>
-
-                        {newTxIsSplit && (
-                          <div className="flex flex-col gap-2 mt-1">
-                            <p className="text-[9px] text-slate-400">
-                              Ejemplo: Compra en supermercado $350.000 dividido en Mercado $250k + Hogar $50k + Mascotas $50k.
-                            </p>
-                            {newTxSplits.map((split, idx) => (
-                              <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
-                                <select
-                                  value={split.category}
-                                  onChange={(e) => {
-                                    const next = [...newTxSplits];
-                                    next[idx].category = e.target.value;
-                                    setNewTxSplits(next);
-                                  }}
-                                  className="col-span-5 bg-slate-900 border border-white/10 rounded-lg py-1 px-2 text-[11px] text-white focus:outline-none cursor-pointer"
-                                >
-                                  {categories.expense.map(c => <option key={c} value={c}>{c}</option>)}
-                                </select>
-                                <input
-                                  type="text"
-                                  inputMode="numeric"
-                                  placeholder="Monto ($)"
-                                  value={split.amount}
-                                  onChange={(e) => {
-                                    const next = [...newTxSplits];
-                                    next[idx].amount = formatNumberMask(e.target.value);
-                                    setNewTxSplits(next);
-                                  }}
-                                  className="col-span-3 bg-slate-900 border border-white/10 rounded-lg py-1 px-2 text-[11px] text-white focus:outline-none"
-                                />
-                                <input
-                                  type="text"
-                                  placeholder="Nota..."
-                                  value={split.description}
-                                  onChange={(e) => {
-                                    const next = [...newTxSplits];
-                                    next[idx].description = e.target.value;
-                                    setNewTxSplits(next);
-                                  }}
-                                  className="col-span-3 bg-slate-900 border border-white/10 rounded-lg py-1 px-2 text-[11px] text-white focus:outline-none"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (newTxSplits.length > 2) {
-                                      setNewTxSplits(newTxSplits.filter((_, i) => i !== idx));
-                                    } else {
-                                      toast.error('Debes tener al menos 2 divisiones.');
-                                    }
-                                  }}
-                                  className="col-span-1 text-center text-slate-500 hover:text-red-400 font-bold text-xs cursor-pointer"
-                                >
-                                  ‚úï
-                                </button>
-                              </div>
-                            ))}
-                            <div className="flex items-center justify-between mt-1">
-                              <button
-                                type="button"
-                                onClick={() => setNewTxSplits([...newTxSplits, { category: categories.expense[0], amount: '', description: '' }])}
-                                className="text-[10px] text-emerald-400 hover:text-emerald-300 font-bold cursor-pointer"
-                              >
-                                + A√±adir otra subcategor√≠a
-                              </button>
-                              {(() => {
-                                const sum = newTxSplits.reduce((acc, s) => acc + parseNumberMask(s.amount), 0);
-                                const total = parseNumberMask(newTxAmount);
-                                const diff = total - sum;
-                                return (
-                                  <span className={`text-[9px] font-bold px-2 py-0.5 rounded ${Math.abs(diff) < 0.01 && total > 0 ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-300'}`}>
-                                    Suma: ${sum.toLocaleString('es-ES')} {Math.abs(diff) < 0.01 && total > 0 ? '‚úîÔ∏è Cuadra' : `(Faltan $${diff.toLocaleString('es-ES')})`}
-                                  </span>
-                                );
-                              })()}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Opciones Especiales: Recurrente & Favorito */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2 bg-slate-950/40 p-3 rounded-xl border border-white/5">
-                      <label className="flex items-center gap-2 text-[10px] font-bold text-slate-300 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={newTxIsRecurring}
-                          onChange={(e) => setNewTxIsRecurring(e.target.checked)}
-                          className="rounded border-white/20 text-emerald-500 focus:ring-emerald-500 bg-slate-900 cursor-pointer"
-                        />
-                        <Repeat className="w-3.5 h-3.5 text-cyan-400" />
-                        <span>Movimiento Recurrente</span>
-                      </label>
-
-                      <label className="flex items-center gap-2 text-[10px] font-bold text-slate-300 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={newTxIsFavorite}
-                          onChange={(e) => setNewTxIsFavorite(e.target.checked)}
-                          className="rounded border-white/20 text-amber-500 focus:ring-emerald-500 bg-slate-900 cursor-pointer"
-                        />
-                        <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400/20" />
-                        <span>Guardar en Favoritos</span>
-                      </label>
-
-                      {newTxIsRecurring && (
-                        <div className="col-span-full grid grid-cols-2 gap-2 mt-1 pt-2 border-t border-white/5">
-                          <div>
-                            <span className="block text-[9px] text-slate-400 font-bold mb-1">Frecuencia</span>
-                            <select
-                              value={newTxRecurringFreq}
-                              onChange={(e) => setNewTxRecurringFreq(e.target.value as any)}
-                              className="w-full bg-slate-900 border border-white/10 rounded-lg py-1 px-2 text-[11px] text-white focus:outline-none"
-                            >
-                              <option value="mensual">Cada mes</option>
-                              <option value="quincenal">Cada quincena</option>
-                              <option value="semanal">Cada semana</option>
-                            </select>
-                          </div>
-                          <div>
-                            <span className="block text-[9px] text-slate-400 font-bold mb-1">D√≠a de cobro</span>
-                            <input
-                              type="number"
-                              min="1"
-                              max="31"
-                              value={newTxRecurringDay}
-                              onChange={(e) => setNewTxRecurringDay(parseInt(e.target.value) || 1)}
-                              className="w-full bg-slate-900 border border-white/10 rounded-lg py-1 px-2 text-[11px] text-white focus:outline-none"
-                            />
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Adjuntos M√∫ltiples (Factura, Garant√≠a, Foto, Contrato) */}
-                    <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <label className="text-[10px] font-semibold text-slate-400 uppercase flex items-center gap-1.5">
-                          <Paperclip className="w-3.5 h-3.5 text-emerald-400" />
-                          <span>Adjuntos M√∫ltiples (Factura, Garant√≠a, Foto, Contrato)</span>
-                        </label>
-                      </div>
-
-                      {/* Lista de adjuntos cargados */}
-                      {newTxAttachmentsList.length > 0 && (
-                        <div className="grid grid-cols-2 gap-2 mb-2">
-                          {newTxAttachmentsList.map((att) => (
-                            <div key={att.id} className="relative aspect-[16/10] bg-slate-950/80 border border-white/10 rounded-xl overflow-hidden group">
-                              <img src={att.url} alt={att.name} className="w-full h-full object-contain" />
-                              <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-2 transition-all">
-                                <button
-                                  type="button"
-                                  onClick={() => setFullscreenImage(att.url)}
-                                  className="p-1.5 bg-white/10 hover:bg-white/20 text-white rounded-lg transition-all cursor-pointer"
-                                >
-                                  <Eye className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setNewTxAttachmentsList(newTxAttachmentsList.filter(a => a.id !== att.id))}
-                                  className="p-1.5 bg-red-500/20 hover:bg-red-500/40 text-red-400 rounded-lg transition-all cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                              <div className="absolute bottom-1 left-1 right-1 bg-slate-950/90 px-2 py-0.5 rounded text-[8px] font-bold text-slate-300 truncate flex items-center justify-between">
-                                <span className="truncate">{att.name}</span>
-                                <span className="uppercase text-emerald-400 text-[7px]">{att.label}</span>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {/* Cargador de adjuntos */}
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                        {[
-                          { label: 'factura', title: 'üßæ Factura' },
-                          { label: 'garantia', title: 'üìÑ Garant√≠a' },
-                          { label: 'fotografia', title: 'üì∑ Foto' },
-                          { label: 'contrato', title: 'üìë Contrato' }
-                        ].map(typeObj => (
-                          <label key={typeObj.label} className="border border-dashed border-white/15 hover:border-emerald-500/40 bg-slate-950/40 hover:bg-slate-950/80 rounded-xl p-2.5 flex flex-col items-center justify-center gap-1 cursor-pointer transition-all text-center">
-                            <Paperclip className="w-3.5 h-3.5 text-slate-400" />
-                            <span className="text-[10px] text-slate-300 font-bold">{typeObj.title}</span>
-                            <input
-                              type="file"
-                              accept="image/*"
-                              onChange={(e) => {
-                                const file = e.target.files?.[0];
-                                if (file) {
-                                  if (file.size > 2 * 1024 * 1024) {
-                                    toast.error('El archivo excede 2MB.');
-                                    return;
-                                  }
-                                  const reader = new FileReader();
-                                  reader.onloadend = () => {
-                                    const newAtt: TransactionAttachment = {
-                                      id: `att-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-                                      name: file.name,
-                                      url: reader.result as string,
-                                      label: typeObj.label as any
-                                    };
-                                    setNewTxAttachmentsList(prev => [...prev, newAtt]);
-                                    setNewTxAttachment(reader.result as string);
-                                    setNewTxAttachmentName(file.name);
-                                    toast.success(`Adjunto subido: ${typeObj.title}`);
-                                  };
-                                  reader.readAsDataURL(file);
-                                }
-                              }}
-                              className="hidden"
-                            />
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-
-                  </form>
-
-                  {/* Acciones del Modal */}
-                  <div className="px-6 py-4 border-t border-white/5 flex justify-end gap-3 bg-slate-900/20 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setShowNewTxModal(false)}
-                      className="px-4 py-2 text-slate-300 hover:text-white hover:bg-white/5 border border-white/10 rounded-xl text-xs font-bold transition-all cursor-pointer"
-                    >
-                      Cancelar
-                    </button>
-                    <button
-                      onClick={handleCreateNewTx}
-                      disabled={newTxLoading}
-                      className="px-5 py-2 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-slate-950 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-md shadow-emerald-500/10 cursor-pointer transition-all"
-                    >
-                      {newTxLoading ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>Guardando...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Check className="w-3.5 h-3.5 stroke-[3px]" />
-                          <span>Guardar Movimiento</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </motion.div>
-              </div>
-            )}
-          </AnimatePresence>
-
-          {/* LIGHTBOX DE ADJUNTOS EN FULLSCREEN */}
-          <AnimatePresence>
-            {fullscreenImage && (
-              <div 
-                className="fixed inset-0 z-50 bg-black/95 backdrop-blur-sm flex flex-col items-center justify-center p-4"
-                onClick={() => setFullscreenImage(null)}
-              >
-                <motion.div 
-                  initial={{ opacity: 0, scale: 0.95 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.95 }}
-                  className="relative max-w-4xl w-full max-h-[85vh] flex flex-col items-center"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <img src={fullscreenImage} alt="Factura Completa" className="max-w-full max-h-[75vh] object-contain rounded-xl border border-white/10 shadow-2xl" />
-                  <button 
-                    onClick={() => setFullscreenImage(null)}
-                    className="mt-5 px-6 py-2.5 bg-white/10 hover:bg-white/20 text-white rounded-xl text-xs font-bold border border-white/10 transition-all cursor-pointer"
-                  >
-                    Cerrar Vista de Factura
-                  </button>
-                </motion.div>
-              </div>
-            )}
-          </AnimatePresence>
-
-          {/* MODAL NUEVA SUSCRIPCI√ìN */}
-          <AnimatePresence>
-            {isAddSubModalOpen && (
-              <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95, y: 15 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.95, y: 15 }}
-                  className="bg-[#0f172a] border border-white/10 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl flex flex-col max-h-[90vh]"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {/* Encabezado */}
-                  <div className="px-6 py-4 border-b border-white/5 flex justify-between items-center bg-slate-900/40">
-                    <div>
-                      <h4 className="font-black text-white text-sm tracking-wider uppercase flex items-center gap-2">
-                        <Tv className="w-4 h-4 text-emerald-400" />
-                        Nueva Suscripci√≥n
-                      </h4>
-                      <p className="text-[10px] text-slate-400 mt-1">Registra tus plataformas de streaming o servicios mensuales fijos.</p>
-                    </div>
-                    <button
-                      onClick={() => setIsAddSubModalOpen(false)}
-                      className="p-1.5 hover:bg-white/5 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  {/* Formulario */}
-                  <form onSubmit={handleCreateSubscription} className="flex-1 overflow-y-auto p-6 flex flex-col gap-4">
-                    {/* Nombre */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Nombre del Servicio</label>
-                      <input
-                        type="text"
-                        required
-                        placeholder="Ej: Netflix, Spotify, AWS"
-                        value={newSubName}
-                        onChange={(e) => setNewSubName(e.target.value)}
-                        className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                      />
-                    </div>
-
-                    {/* Costo */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Costo Mensual ($)</label>
-                      <div className="relative">
-                        <span className="absolute left-3.5 top-2.5 text-slate-500 text-xs font-bold">$</span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          required
-                          placeholder="Ej: 44.900"
-                          value={newSubCost}
-                          onChange={(e) => setNewSubCost(formatNumberMask(e.target.value))}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 pl-8 pr-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Fecha de Vencimiento */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Pr√≥ximo Cobro / Fecha</label>
-                      <input
-                        type="date"
-                        required
-                        value={newSubDueDate}
-                        onChange={(e) => setNewSubDueDate(e.target.value)}
-                        className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                      />
-                    </div>
-
-                    {/* Cuenta Vinculada */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Cuenta o Tarjeta Vinculada</label>
-                      <input
-                        type="text"
-                        placeholder="Ej: Bancolombia, Visa, Tarjeta Digital"
-                        value={newSubAccount}
-                        onChange={(e) => setNewSubAccount(e.target.value)}
-                        className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                      />
-                    </div>
-
-                    {/* Estado y Frecuencia de Uso */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Estado Inicial</label>
-                        <select
-                          value={newSubStatus}
-                          onChange={(e) => setNewSubStatus(e.target.value as 'active' | 'paused')}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition-all"
-                        >
-                          <option value="active">üü¢ Activo (Cobro Autom√°tico)</option>
-                          <option value="paused">‚è∏Ô∏è Pausado / Suspendido</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">¬øLa usas?</label>
-                        <select
-                          value={newSubUsage}
-                          onChange={(e) => setNewSubUsage(e.target.value as 'S√≠' | 'No' | 'A veces')}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition-all font-semibold"
-                        >
-                          <option value="S√≠">‚úÖ S√≠ (Uso Frecuente)</option>
-                          <option value="A veces">‚ö†Ô∏è A veces (Uso Ocasional)</option>
-                          <option value="No">‚ùå No (Candidata a Cancelar)</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    {/* Nota de Incrementos */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Hist√≥rico / Nota de Incremento</label>
-                      <input
-                        type="text"
-                        placeholder="Ej: Subi√≥ 15% desde enero"
-                        value={newSubPriceIncrease}
-                        onChange={(e) => setNewSubPriceIncrease(e.target.value)}
-                        className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                      />
-                    </div>
-
-                    {/* Acciones */}
-                    <div className="flex justify-end gap-3 pt-4 border-t border-white/5">
-                      <button
-                        type="button"
-                        onClick={() => setIsAddSubModalOpen(false)}
-                        className="px-4 py-2 bg-white/5 hover:bg-white/10 border border-white/10 text-white rounded-xl text-xs font-bold transition-all cursor-pointer"
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={newSubLoading}
-                        className="px-5 py-2 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-slate-950 font-black rounded-xl text-xs flex items-center gap-1.5 transition-all shadow-md shadow-emerald-500/10 cursor-pointer"
-                      >
-                        {newSubLoading ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <Plus className="w-4 h-4 stroke-[3px]" />
-                        )}
-                        Agregar Suscripci√≥n
-                      </button>
-                    </div>
-                  </form>
-                </motion.div>
-              </div>
-            )}
-          </AnimatePresence>
-
-          {/* MODAL NUEVA CUENTA */}
-          <AnimatePresence>
-            {showNewAccountModal && (
-              <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95, y: 15 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.95, y: 15 }}
-                  className="bg-[#0f172a] border border-white/10 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl flex flex-col max-h-[90vh]"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {/* Encabezado */}
-                  <div className="px-6 py-4 border-b border-white/5 flex justify-between items-center bg-slate-900/40">
-                    <div>
-                      <h4 className="font-black text-white text-sm tracking-wider uppercase flex items-center gap-2">
-                        <Wallet className="w-4 h-4 text-emerald-400" />
-                        Nueva Cuenta Financiera
-                      </h4>
-                      <p className="text-[10px] text-slate-400 mt-1">Crea una cuenta para realizar transacciones e ingresos/gastos.</p>
-                    </div>
-                    <button
-                      onClick={() => setShowNewAccountModal(false)}
-                      className="p-1.5 hover:bg-white/5 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  {/* Formulario */}
-                  <form onSubmit={handleCreateAccount} className="flex-1 overflow-y-auto p-6 flex flex-col gap-4">
-                    {/* Nombre y Alias */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Nombre de la Cuenta</label>
-                        <input
-                          type="text"
-                          required
-                          placeholder="Ej: Banco Bogot√° 02839292"
-                          value={newAccountName}
-                          onChange={(e) => setNewAccountName(e.target.value)}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Alias (Opcional)</label>
-                        <input
-                          type="text"
-                          placeholder="Ej: üí∞ Cuenta Principal"
-                          value={newAccountAlias}
-                          onChange={(e) => setNewAccountAlias(e.target.value)}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Tipo y Subtipo */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Naturaleza de Cuenta</label>
-                        <select
-                          value={newAccountType}
-                          onChange={(e) => setNewAccountType(e.target.value as 'credito' | 'deuda')}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition-all"
-                        >
-                          <option value="credito">üè¶ Activo / Cr√©dito (Dinero tuyo)</option>
-                          <option value="deuda">üí≥ Pasivo / Deuda (Tarjeta de cr√©dito)</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Subtipo</label>
-                        <select
-                          value={newAccountSubtipo}
-                          onChange={(e) => setNewAccountSubtipo(e.target.value as 'disponible' | 'ahorros' | 'deudas')}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition-all"
-                        >
-                          <option value="disponible">üíµ Disponible / Efectivo</option>
-                          <option value="ahorros">üêñ Ahorro Inversi√≥n</option>
-                          <option value="deudas">üí≥ Tarjeta de Cr√©dito / Pr√©stamo</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    {/* Balance Inicial */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Saldo Inicial ($)</label>
-                      <div className="relative">
-                        <span className="absolute left-3.5 top-2.5 text-slate-500 text-xs font-bold">$</span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          placeholder="Ej: 3.500.000"
-                          value={newAccountBalance}
-                          onChange={(e) => setNewAccountBalance(formatNumberMask(e.target.value))}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 pl-8 pr-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Fecha de Inicio (Solo si es Deuda) */}
-                    {newAccountType === 'deuda' && (
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Fecha de Inicio de la Deuda</label>
-                        <input
-                          type="date"
-                          required
-                          value={newAccountDebtStartDate}
-                          onChange={(e) => setNewAccountDebtStartDate(e.target.value)}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition-all"
-                        />
-                      </div>
-                    )}
-
-                    {/* Selector de Color */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Color Tem√°tico</label>
-                      <div className="flex gap-2.5 flex-wrap">
-                        {['emerald', 'blue', 'purple', 'amber', 'rose', 'indigo', 'orange'].map((c) => (
-                          <button
-                            key={c}
-                            type="button"
-                            onClick={() => setNewAccountColor(c)}
-                            className={`w-6 h-6 rounded-full border transition-all ${
-                              newAccountColor === c ? 'ring-2 ring-emerald-500 scale-110' : 'opacity-80'
-                            }`}
-                            style={{ backgroundColor: c === 'emerald' ? '#10b981' : c === 'blue' ? '#3b82f6' : c === 'purple' ? '#a855f7' : c === 'amber' ? '#f59e0b' : c === 'rose' ? '#f43f5e' : c === 'indigo' ? '#6366f1' : '#f97316' }}
-                          />
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Acciones */}
-                    <div className="flex justify-end gap-3 pt-4 border-t border-white/5">
-                      <button
-                        type="button"
-                        onClick={() => setShowNewAccountModal(false)}
-                        className="px-4 py-2 bg-white/5 hover:bg-white/10 border border-white/10 text-white rounded-xl text-xs font-bold transition-all cursor-pointer"
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={newAccountLoading}
-                        className="px-5 py-2 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-slate-950 font-black rounded-xl text-xs flex items-center gap-1.5 transition-all shadow-md shadow-emerald-500/10 cursor-pointer"
-                      >
-                        {newAccountLoading ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <Plus className="w-4 h-4 stroke-[3px]" />
-                        )}
-                        Crear Cuenta
-                      </button>
-                    </div>
-                  </form>
-                </motion.div>
-              </div>
-            )}
-          </AnimatePresence>
-
-          {/* MODAL TRANSACCI√ìN DIRECTA CUENTAS */}
-          <AnimatePresence>
-            {showAddAccountTxModal && (
-              <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95, y: 15 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.95, y: 15 }}
-                  className="bg-[#0f172a] border border-white/10 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl flex flex-col max-h-[90vh]"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {/* Encabezado */}
-                  <div className="px-6 py-4 border-b border-white/5 flex justify-between items-center bg-slate-900/40">
-                    <div>
-                      <h4 className="font-black text-white text-sm tracking-wider uppercase flex items-center gap-2">
-                        <ArrowLeftRight className="w-4 h-4 text-emerald-400" />
-                        Transacci√≥n Directa
-                      </h4>
-                      <p className="text-[10px] text-slate-400 mt-1">
-                        Registra un dep√≥sito o retiro directo sobre la cuenta: {' '}
-                        <span className="font-bold text-white">
-                          {accounts.find(a => a.id === selectedAccountId)?.nombre}
-                        </span>
-                      </p>
-                    </div>
-                    <button
-                      onClick={() => setShowAddAccountTxModal(false)}
-                      className="p-1.5 hover:bg-white/5 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  {/* Formulario */}
-                  <form onSubmit={handleAccountTransaction} className="flex-1 overflow-y-auto p-6 flex flex-col gap-4">
-                    {/* Tipo de transacci√≥n */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Tipo</label>
-                      <div className="grid grid-cols-2 gap-3">
-                        <button
-                          type="button"
-                          onClick={() => setActTxType('income')}
-                          className={`py-3.5 rounded-xl font-black text-xs transition-all flex items-center justify-center gap-2 cursor-pointer border ${
-                            actTxType === 'income'
-                              ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
-                              : 'bg-slate-950/40 border-white/5 text-slate-400 hover:bg-slate-950/60'
-                          }`}
-                        >
-                          üü¢ Dep√≥sito / Ingreso
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setActTxType('expense')}
-                          className={`py-3.5 rounded-xl font-black text-xs transition-all flex items-center justify-center gap-2 cursor-pointer border ${
-                            actTxType === 'expense'
-                              ? 'bg-red-500/20 text-red-400 border-red-500/40'
-                              : 'bg-slate-950/40 border-white/5 text-slate-400 hover:bg-slate-950/60'
-                          }`}
-                        >
-                          üî¥ Retiro / Gasto
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Monto */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Monto ($)</label>
-                      <div className="relative">
-                        <span className="absolute left-3.5 top-2.5 text-slate-500 text-xs font-bold">$</span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          required
-                          placeholder="Ej: 15.000"
-                          value={actTxAmount}
-                          onChange={(e) => setActTxAmount(formatNumberMask(e.target.value))}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 pl-8 pr-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Categor√≠a */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Categor√≠a</label>
-                      <select
-                        value={actTxCategory}
-                        onChange={(e) => setActTxCategory(e.target.value)}
-                        className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition-all"
-                      >
-                        {dbCategories.map((c) => (
-                          <option key={c.id} value={c.name}>
-                            {c.emoji} {c.name}
-                          </option>
-                        ))}
-                        {/* Opciones por defecto si no hay personalizadas */}
-                        {dbCategories.length === 0 && (
-                          <>
-                            <option value="Sueldo">üíµ Sueldo</option>
-                            <option value="Inversiones">üìà Inversiones</option>
-                            <option value="Alimentaci√≥n">üçî Alimentaci√≥n</option>
-                            <option value="Transporte">üöó Transporte</option>
-                            <option value="Hogar">üè† Hogar</option>
-                            <option value="Entretenimiento">üéÆ Entretenimiento</option>
-                          </>
-                        )}
-                      </select>
-                    </div>
-
-                    {/* Descripci√≥n */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Descripci√≥n / Detalle</label>
-                      <input
-                        type="text"
-                        placeholder="Ej: Pago de almuerzo, Dep√≥sito de n√≥mina"
-                        value={actTxDescription}
-                        onChange={(e) => setActTxDescription(e.target.value)}
-                        className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                      />
-                    </div>
-
-                    {/* Acciones */}
-                    <div className="flex justify-end gap-3 pt-4 border-t border-white/5">
-                      <button
-                        type="button"
-                        onClick={() => setShowAddAccountTxModal(false)}
-                        className="px-4 py-2 bg-white/5 hover:bg-white/10 border border-white/10 text-white rounded-xl text-xs font-bold transition-all cursor-pointer"
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={actTxLoading}
-                        className="px-5 py-2 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-slate-950 font-black rounded-xl text-xs flex items-center gap-1.5 transition-all shadow-md shadow-emerald-500/10 cursor-pointer"
-                      >
-                        {actTxLoading ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <Plus className="w-4 h-4 stroke-[3px]" />
-                        )}
-                        Registrar Transacci√≥n
-                      </button>
-                    </div>
-                  </form>
-                </motion.div>
-              </div>
-            )}
-          </AnimatePresence>
-
-          {/* MODAL NUEVA O EDITAR CATEGOR√çA */}
-          <AnimatePresence>
-            {isAddCategoryModalOpen && (
-              <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95, y: 15 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.95, y: 15 }}
-                  className="bg-[#0f172a] border border-white/10 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl flex flex-col max-h-[90vh]"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {/* Encabezado */}
-                  <div className="px-6 py-4 border-b border-white/5 flex justify-between items-center bg-slate-900/40">
-                    <div>
-                      <h4 className="font-black text-white text-sm tracking-wider uppercase flex items-center gap-2">
-                        <PlusCircle className="w-4 h-4 text-emerald-400" />
-                        {editingCatId ? 'Editar Categor√≠a' : 'Nueva Categor√≠a Personalizada'}
-                      </h4>
-                      <p className="text-[10px] text-slate-400 mt-1">Configura subcategor√≠as, icono personalizado (SVG/PNG/Emoji) y color din√°mico.</p>
-                    </div>
-                    <button
-                      onClick={() => {
-                        setIsAddCategoryModalOpen(false);
-                        setEditingCatId(null);
-                      }}
-                      className="p-1.5 hover:bg-white/5 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  {/* Formulario */}
-                  <form onSubmit={handleCreateCategory} className="flex-1 overflow-y-auto p-6 flex flex-col gap-4">
-                    {/* Nombre y Auto-Sugerencia */}
-                    <div>
-                      <div className="flex justify-between items-center mb-1.5">
-                        <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">Nombre de la Categor√≠a</label>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (newCatName.trim()) {
-                              const sug = suggestCategoryColorAndEmoji(newCatName, newCatType);
-                              setNewCatColor(sug.color);
-                              setNewCatEmoji(sug.emoji);
-                              toast.success('Sugerencia de color e icono aplicada!');
-                            }
-                          }}
-                          className="text-[10px] text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer"
-                        >
-                          <Wand2 className="w-3 h-3" />
-                          Sugerir Color/Icono
-                        </button>
-                      </div>
-                      <input
-                        type="text"
-                        required
-                        placeholder="Ej: Comida, Supermercado, Mascotas, Streaming"
-                        value={newCatName}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setNewCatName(val);
-                          if (!editingCatId && val.length > 2) {
-                            const sug = suggestCategoryColorAndEmoji(val, newCatType);
-                            setNewCatColor(sug.color);
-                          }
-                        }}
-                        className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                      />
-                    </div>
-
-                    {/* Tipo de Flujo */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Tipo de Flujo</label>
-                      <select
-                        value={newCatType}
-                        onChange={(e) => setNewCatType(e.target.value as 'income' | 'expense')}
-                        className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition-all"
-                      >
-                        <option value="expense">üî¥ Categor√≠a de Gastos / Egresos</option>
-                        <option value="income">üü¢ Categor√≠a de Ingresos / Entradas</option>
-                      </select>
-                    </div>
-
-                    {/* Selector de Tipo de Icono (Emoji vs Subir SVG/PNG) */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Icono de la Categor√≠a</label>
-                      <div className="grid grid-cols-2 gap-2 mb-2">
-                        <button
-                          type="button"
-                          onClick={() => setNewCatIconType('emoji')}
-                          className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border transition-all cursor-pointer ${
-                            newCatIconType === 'emoji'
-                              ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400'
-                              : 'bg-slate-950/40 border-white/10 text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          <Smile className="w-3.5 h-3.5" />
-                          Seleccionar Emoji
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setNewCatIconType('upload')}
-                          className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border transition-all cursor-pointer ${
-                            newCatIconType === 'upload'
-                              ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400'
-                              : 'bg-slate-950/40 border-white/10 text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          <Upload className="w-3.5 h-3.5" />
-                          Subir SVG / PNG
-                        </button>
-                      </div>
-
-                      {newCatIconType === 'emoji' ? (
-                        <div className="bg-slate-950/30 border border-white/5 rounded-xl p-3 max-h-[110px] overflow-y-auto pr-1">
-                          <div className="grid grid-cols-8 gap-1.5">
-                            {[
-                              'üçï', 'üçø', 'üé∏', 'üéÆ', 'üí°', 'üèãÔ∏è', 'üìö', 'üëó', 'üé®', 'üöï', 'üè•', 'ü•ï', 'ü•©', 'üç©', 'ü•ë', 'üßÅ', 'üç¶', 'üçπ', '‚úàÔ∏è', 'üèùÔ∏è', 'üèïÔ∏è', 'üè°', 'üíª', 'üí∏', 'üíº', 'üõí', 'üêæ', 'üíà', 'üé¨', 'üö≤', '‚öΩ', 'üîë'
-                            ].map((em) => (
-                              <button
-                                key={em}
-                                type="button"
-                                onClick={() => setNewCatEmoji(em)}
-                                className={`aspect-square flex items-center justify-center rounded-lg text-base hover:bg-white/10 transition-all cursor-pointer ${
-                                  newCatEmoji === em ? 'bg-emerald-500/20 border border-emerald-500/40 scale-110' : 'bg-transparent border-transparent'
-                                }`}
-                              >
-                                {em}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="bg-slate-950/30 border border-white/10 rounded-xl p-3 flex items-center justify-between gap-3">
-                          <div className="flex items-center gap-3">
-                            {newCatCustomIcon ? (
-                              <img src={newCatCustomIcon} className="w-8 h-8 object-contain rounded-lg bg-slate-900 p-1 border border-white/10" alt="Icono" />
-                            ) : (
-                              <div className="w-8 h-8 rounded-lg bg-slate-900 border border-dashed border-white/20 flex items-center justify-center text-slate-500">
-                                <ImageIcon className="w-4 h-4" />
-                              </div>
-                            )}
-                            <span className="text-[11px] text-slate-300 font-mono">
-                              {newCatCustomIcon ? 'Icono cargado' : 'Formato SVG o PNG (<500KB)'}
-                            </span>
-                          </div>
-                          <label className="bg-white/10 hover:bg-white/20 text-white text-[10px] font-bold px-3 py-1.5 rounded-lg cursor-pointer border border-white/10 transition-all">
-                            Examinar...
-                            <input type="file" accept="image/png, image/jpeg, image/svg+xml" onChange={handleIconFileUpload} className="hidden" />
-                          </label>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Color de Categor√≠a (Auto-sugerido o Personalizado) */}
-                    <div>
-                      <div className="flex justify-between items-center mb-1.5">
-                        <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">Color Distintivo</label>
-                        <span className="text-[10px] font-mono text-slate-400 flex items-center gap-1.5">
-                          <span className="w-3 h-3 rounded-full inline-block" style={{ backgroundColor: newCatColor }}></span>
-                          {newCatColor}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="color"
-                          value={newCatColor}
-                          onChange={(e) => setNewCatColor(e.target.value)}
-                          className="w-10 h-9 bg-slate-950 border border-white/10 rounded-lg cursor-pointer p-0.5"
-                        />
-                        <div className="flex-1 grid grid-cols-7 gap-1">
-                          {['#ef4444', '#f97316', '#f59e0b', '#10b981', '#06b6d4', '#3b82f6', '#8b5cf6'].map((hex) => (
-                            <button
-                              key={hex}
-                              type="button"
-                              onClick={() => setNewCatColor(hex)}
-                              className="h-7 rounded-md border border-white/10 cursor-pointer transition-all hover:scale-105"
-                              style={{ backgroundColor: hex }}
-                            ></button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Subcategor√≠as Creador */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">
-                        Subcategor√≠as (Ej: Comida ‚Üí Restaurantes, Mercado, Caf√©)
-                      </label>
-
-                      <div className="flex gap-2 mb-2">
-                        <input
-                          type="text"
-                          placeholder="Escribe una subcategor√≠a y pulsa +"
-                          value={newCatSubcategoryInput}
-                          onChange={(e) => setNewCatSubcategoryInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              if (newCatSubcategoryInput.trim() && !newCatSubcategories.includes(newCatSubcategoryInput.trim())) {
-                                setNewCatSubcategories([...newCatSubcategories, newCatSubcategoryInput.trim()]);
-                                setNewCatSubcategoryInput('');
-                              }
-                            }
-                          }}
-                          className="flex-1 bg-slate-950/40 border border-white/10 rounded-xl py-2 px-3 text-xs text-white focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (newCatSubcategoryInput.trim() && !newCatSubcategories.includes(newCatSubcategoryInput.trim())) {
-                              setNewCatSubcategories([...newCatSubcategories, newCatSubcategoryInput.trim()]);
-                              setNewCatSubcategoryInput('');
-                            }
-                          }}
-                          className="px-3 py-2 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-400 border border-emerald-500/30 rounded-xl text-xs font-bold cursor-pointer"
-                        >
-                          + Agregar
-                        </button>
-                      </div>
-
-                      <div className="flex flex-wrap gap-1.5">
-                        {newCatSubcategories.map((sub) => (
-                          <span key={sub} className="inline-flex items-center gap-1 bg-slate-900 border border-white/10 px-2.5 py-1 rounded-lg text-[10px] font-medium text-slate-300">
-                            {sub}
-                            <button
-                              type="button"
-                              onClick={() => setNewCatSubcategories(newCatSubcategories.filter(s => s !== sub))}
-                              className="text-slate-500 hover:text-rose-400 ml-1 cursor-pointer"
-                            >
-                              <X className="w-2.5 h-2.5" />
-                            </button>
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Acciones */}
-                    <div className="flex justify-end gap-3 pt-4 border-t border-white/5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsAddCategoryModalOpen(false);
-                          setEditingCatId(null);
-                        }}
-                        className="px-4 py-2 bg-white/5 hover:bg-white/10 border border-white/10 text-white rounded-xl text-xs font-bold transition-all cursor-pointer"
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={newCatLoading}
-                        className="px-5 py-2 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-slate-950 font-black rounded-xl text-xs flex items-center gap-1.5 transition-all shadow-md shadow-emerald-500/10 cursor-pointer"
-                      >
-                        {newCatLoading ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <Check className="w-4 h-4 stroke-[3px]" />
-                        )}
-                        {editingCatId ? 'Guardar Cambios' : 'Crear Categor√≠a'}
-                      </button>
-                    </div>
-                  </form>
-                </motion.div>
-              </div>
-            )}
-          </AnimatePresence>
-
-          {/* MODAL NUEVO PRESUPUESTO */}
-          <AnimatePresence>
-            {isAddBudgetModalOpen && (
-              <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95, y: 15 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.95, y: 15 }}
-                  className="bg-[#0f172a] border border-white/10 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl flex flex-col max-h-[90vh]"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {/* Encabezado */}
-                  <div className="px-6 py-4 border-b border-white/5 flex justify-between items-center bg-slate-900/40">
-                    <div>
-                      <h4 className="font-black text-white text-sm tracking-wider uppercase flex items-center gap-2">
-                        <PlusCircle className="w-4 h-4 text-emerald-400" />
-                        Establecer Presupuesto Inteligente
-                      </h4>
-                      <p className="text-[10px] text-slate-400 mt-1">Configura l√≠mites peri√≥dicos con sugerencias inteligentes y alertas autom√°ticas.</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setIsAddBudgetModalOpen(false)}
-                      className="p-1.5 hover:bg-white/5 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  {/* Formulario */}
-                  <form onSubmit={handleCreateBudget} className="flex-1 overflow-y-auto p-6 flex flex-col gap-4">
-                    {/* Periodicidad */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Periodicidad del Presupuesto</label>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                        {[
-                          { id: 'semanal', label: 'Semanal', icon: 'üóìÔ∏è' },
-                          { id: 'quincenal', label: 'Quincenal', icon: 'üìÖ' },
-                          { id: 'mensual', label: 'Mensual', icon: 'üìÜ' },
-                          { id: 'anual', label: 'Anual', icon: 'üèÜ' },
-                        ].map((p) => (
-                          <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => setNewBudgetPeriod(p.id as any)}
-                            className={`px-3 py-2 rounded-xl border text-xs font-bold flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
-                              newBudgetPeriod === p.id
-                                ? 'bg-emerald-500/15 border-emerald-500 text-emerald-400 shadow-sm'
-                                : 'bg-slate-950/40 border-white/10 text-slate-400 hover:text-white hover:bg-white/5'
-                            }`}
-                          >
-                            <span className="text-sm">{p.icon}</span>
-                            <span>{p.label}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Categor√≠a */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Categor√≠a para Limitar</label>
-                      <select
-                        value={newBudgetCategory}
-                        onChange={(e) => setNewBudgetCategory(e.target.value)}
-                        required
-                        className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition-all"
-                      >
-                        <option value="">-- Seleccionar Categor√≠a --</option>
-                        {dbCategories.filter(c => c.type === 'expense').map((c) => (
-                          <option key={c.id} value={c.name}>
-                            {c.emoji} {c.name}
-                          </option>
-                        ))}
-                        {/* Categor√≠as por defecto si no hay en db */}
-                        <option value="üçî Alimentaci√≥n">üçî Alimentaci√≥n</option>
-                        <option value="üöó Transporte">üöó Transporte</option>
-                        <option value="üè† Hogar">üè† Hogar</option>
-                        <option value="üéÆ Entretenimiento">üéÆ Entretenimiento</option>
-                        <option value="ü©∫ Salud">ü©∫ Salud</option>
-                        <option value="üõçÔ∏è Compras">üõçÔ∏è Compras</option>
-                      </select>
-                    </div>
-
-                    {/* Sugerencia Recomendada AI basada en 12 Meses */}
-                    {newBudgetCategory && (() => {
-                      const avg12 = getAverage12MonthsSpendForCategory(newBudgetCategory);
-                      const recLimit = avg12 > 0 ? avg12 : 500000;
-                      return (
-                        <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-3.5 flex items-center justify-between gap-3">
-                          <div className="flex items-start gap-2.5">
-                            <Sparkles className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                            <div>
-                              <p className="text-xs font-bold text-emerald-300">Presupuesto Recomendado</p>
-                              <p className="text-[10px] text-slate-400 mt-0.5">
-                                Promedio √∫ltimos 12 meses: <strong className="text-emerald-400 font-mono">${recLimit.toLocaleString('es-CO')}</strong>
-                              </p>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => setNewBudgetLimit(formatNumberMask(recLimit.toString()))}
-                            className="bg-emerald-500 text-slate-950 text-[10px] font-black px-3 py-1.5 rounded-lg hover:bg-emerald-400 transition-all shrink-0 cursor-pointer shadow-md"
-                          >
-                            Usar Sugerido
-                          </button>
-                        </div>
-                      );
-                    })()}
-
-                    {/* L√≠mite m√°ximo */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">
-                        L√≠mite M√°ximo {newBudgetPeriod === 'semanal' ? 'Semanal' : newBudgetPeriod === 'quincenal' ? 'Quincenal' : newBudgetPeriod === 'anual' ? 'Anual' : 'Mensual'} ($)
-                      </label>
-                      <div className="relative">
-                        <span className="absolute left-3.5 top-2.5 text-slate-500 text-xs font-bold">$</span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          required
-                          placeholder="Ej: 680.000"
-                          value={newBudgetLimit}
-                          onChange={(e) => setNewBudgetLimit(formatNumberMask(e.target.value))}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 pl-8 pr-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all font-mono"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Alertas */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Notificaci√≥n de Alerta (%)</label>
-                      <select
-                        value={newBudgetAlertThreshold}
-                        onChange={(e) => setNewBudgetAlertThreshold(e.target.value)}
-                        className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition-all"
-                      >
-                        <option value="50">‚ö†Ô∏è Alerta al 50% de consumo</option>
-                        <option value="80">‚ö†Ô∏è Alerta al 80% de consumo</option>
-                        <option value="90">‚ö†Ô∏è Alerta al 90% de consumo</option>
-                        <option value="95">‚ö†Ô∏è Alerta al 95% de consumo</option>
-                        <option value="100">üö´ Sin alerta anticipada (Solo al exceder)</option>
-                      </select>
-                    </div>
-
-                    {/* Acciones */}
-                    <div className="flex justify-end gap-3 pt-4 border-t border-white/5">
-                      <button
-                        type="button"
-                        onClick={() => setIsAddBudgetModalOpen(false)}
-                        className="px-4 py-2 bg-white/5 hover:bg-white/10 border border-white/10 text-white rounded-xl text-xs font-bold transition-all cursor-pointer"
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={newBudgetLoading}
-                        className="px-5 py-2 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-slate-950 font-black rounded-xl text-xs flex items-center gap-1.5 transition-all shadow-md shadow-emerald-500/10 cursor-pointer"
-                      >
-                        {newBudgetLoading ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <Plus className="w-4 h-4 stroke-[3px]" />
-                        )}
-                        Crear Presupuesto
-                      </button>
-                    </div>
-                  </form>
-                </motion.div>
-              </div>
-            )}
-          </AnimatePresence>
-
-          {/* MODAL NUEVA META DE AHORRO */}
-          <AnimatePresence>
-            {isAddGoalModalOpen && (
-              <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95, y: 15 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.95, y: 15 }}
-                  className="bg-[#0f172a] border border-white/10 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl flex flex-col max-h-[90vh]"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {/* Encabezado */}
-                  <div className="px-6 py-4 border-b border-white/5 flex justify-between items-center bg-slate-900/40">
-                    <div>
-                      <h4 className="font-black text-white text-sm tracking-wider uppercase flex items-center gap-2">
-                        <PlusCircle className="w-4 h-4 text-emerald-400" />
-                        Nueva Meta de Ahorro
-                      </h4>
-                      <p className="text-[10px] text-slate-400 mt-1">Sigue tu progreso hacia compras grandes, viajes o fondos de emergencia.</p>
-                    </div>
-                    <button
-                      onClick={() => setIsAddGoalModalOpen(false)}
-                      className="p-1.5 hover:bg-white/5 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  {/* Formulario */}
-                  <form onSubmit={handleCreateSavingsGoal} className="flex-1 overflow-y-auto p-6 flex flex-col gap-4">
-                    {/* Nombre */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Nombre de la Meta</label>
-                      <input
-                        type="text"
-                        required
-                        placeholder="Ej: Viaje Jap√≥n, Computador Nuevo, Emergencias"
-                        value={newGoalName}
-                        onChange={(e) => setNewGoalName(e.target.value)}
-                        className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                      />
-                    </div>
-
-                    {/* Monto Objetivo */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Monto Meta ($)</label>
-                      <div className="relative">
-                        <span className="absolute left-3.5 top-2.5 text-slate-500 text-xs font-bold">$</span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          required
-                          placeholder="Ej: 15.000.000"
-                          value={newGoalTarget}
-                          onChange={(e) => setNewGoalTarget(formatNumberMask(e.target.value))}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 pl-8 pr-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Ahorro Inicial */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Monto Ahorrado Inicial ($)</label>
-                      <div className="relative">
-                        <span className="absolute left-3.5 top-2.5 text-slate-500 text-xs font-bold">$</span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          placeholder="Ej: 500.000 (Dejar vac√≠o si empiezas de cero)"
-                          value={newGoalSaved}
-                          onChange={(e) => setNewGoalSaved(formatNumberMask(e.target.value))}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 pl-8 pr-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Selector de Emoji Icono */}
-                    <div>
-                      <div className="flex justify-between items-center mb-1.5">
-                        <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">Emoji Icono</label>
-                        <span className="text-[10px] font-mono text-slate-500">Seleccionado: {newGoalEmoji}</span>
-                      </div>
-                      <div className="bg-slate-950/30 border border-white/5 rounded-xl p-3 max-h-[100px] overflow-y-auto pr-1">
-                        <div className="grid grid-cols-8 gap-1.5">
-                          {[
-                            'üéØ', 'üí∞', '‚úàÔ∏è', 'üö®', 'üè†', 'üöó', 'üéì', 'üíª',
-                            'üéÆ', 'üìà', 'üèñÔ∏è', 'üéí', 'üíç', 'üë∂', 'üê∂', 'üçï',
-                            'üì±', 'üö≤', 'üõπ', 'üèïÔ∏è', 'üè°', 'üè•', 'üé∏', 'üéÅ'
-                          ].map((em) => (
-                            <button
-                              key={em}
-                              type="button"
-                              onClick={() => setNewGoalEmoji(em)}
-                              className={`aspect-square flex items-center justify-center rounded-lg text-base hover:bg-white/10 transition-all cursor-pointer ${
-                                newGoalEmoji === em ? 'bg-emerald-500/20 border border-emerald-500/40 scale-110' : 'bg-transparent border-transparent'
-                              }`}
-                            >
-                              {em}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Prioridad de la Meta */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Prioridad de la Meta</label>
-                      <div className="grid grid-cols-3 gap-2">
-                        {[
-                          { id: 'alta', label: 'Alta üî¥', bg: 'bg-red-500/20 border-red-500/40 text-red-300' },
-                          { id: 'media', label: 'Media üü°', bg: 'bg-yellow-500/20 border-yellow-500/40 text-yellow-300' },
-                          { id: 'baja', label: 'Baja üü¢', bg: 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300' }
-                        ].map((p) => (
-                          <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => setNewGoalPriority(p.id as any)}
-                            className={`py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
-                              newGoalPriority === p.id ? p.bg : 'bg-slate-950/40 border-white/10 text-slate-400 hover:text-white'
-                            }`}
-                          >
-                            {p.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Configuration de Aportes Autom√°ticos */}
-                    <div className="p-3.5 bg-slate-950/50 border border-white/5 rounded-xl flex flex-col gap-3">
-                      <div className="flex justify-between items-center">
-                        <span className="text-[10px] font-black uppercase tracking-wider text-indigo-400 flex items-center gap-1.5">
-                          <RefreshCw className="w-3.5 h-3.5" />
-                          Aportes Autom√°ticos / Recurrentes
-                        </span>
-                        <label className="relative inline-flex items-center cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={newGoalAutoEnabled}
-                            onChange={(e) => setNewGoalAutoEnabled(e.target.checked)}
-                            className="sr-only peer"
-                          />
-                          <div className="w-8 h-4 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-indigo-500"></div>
-                        </label>
-                      </div>
-
-                      {newGoalAutoEnabled && (
-                        <div className="flex flex-col gap-2.5 pt-1">
-                          <div className="grid grid-cols-3 gap-1.5">
-                            {[
-                              { id: 'semanal', label: 'Semanal' },
-                              { id: 'quincenal', label: 'Quincenal' },
-                              { id: 'mensual', label: 'Mensual' }
-                            ].map((f) => (
-                              <button
-                                key={f.id}
-                                type="button"
-                                onClick={() => setNewGoalAutoFreq(f.id as any)}
-                                className={`py-1.5 rounded-lg border text-[10px] font-bold transition-all cursor-pointer ${
-                                  newGoalAutoFreq === f.id
-                                    ? 'bg-indigo-500/20 border-indigo-500/40 text-indigo-300'
-                                    : 'bg-slate-900 border-white/5 text-slate-400'
-                                }`}
-                              >
-                                {f.label}
-                              </button>
-                            ))}
-                          </div>
-
-                          <div>
-                            <label className="block text-[9px] font-bold text-slate-400 mb-1 uppercase">Monto por Aporte ($)</label>
-                            <div className="relative">
-                              <span className="absolute left-3 top-2 text-slate-500 text-xs font-bold">$</span>
-                              <input
-                                type="text"
-                                inputMode="numeric"
-                                value={newGoalAutoAmount}
-                                onChange={(e) => setNewGoalAutoAmount(formatNumberMask(e.target.value))}
-                                className="w-full bg-slate-900 border border-white/10 rounded-lg py-1.5 pl-7 pr-3 text-xs text-white focus:outline-none focus:ring-1 focus:ring-indigo-500/30 font-mono"
-                                placeholder="Ej: 100.000"
-                              />
-                            </div>
-                            <p className="text-[9px] text-slate-500 mt-1">‚Üì Transferencia autom√°tica / Aporte programado en proyecciones</p>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Acciones */}
-                    <div className="flex justify-end gap-3 pt-4 border-t border-white/5">
-                      <button
-                        type="button"
-                        onClick={() => setIsAddGoalModalOpen(false)}
-                        className="px-4 py-2 bg-white/5 hover:bg-white/10 border border-white/10 text-white rounded-xl text-xs font-bold transition-all cursor-pointer"
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={newGoalLoading}
-                        className="px-5 py-2 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-slate-950 font-black rounded-xl text-xs flex items-center gap-1.5 transition-all shadow-md shadow-emerald-500/10 cursor-pointer"
-                      >
-                        {newGoalLoading ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <Plus className="w-4 h-4 stroke-[3px]" />
-                        )}
-                        Crear Meta
-                      </button>
-                    </div>
-                  </form>
-                </motion.div>
-              </div>
-            )}
-          </AnimatePresence>
-
-          {/* MODAL NUEVA OBLIGACI√ìN / DEUDA */}
-          <AnimatePresence>
-            {isAddDebtModalOpen && (
-              <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95, y: 15 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.95, y: 15 }}
-                  className="bg-[#0f172a] border border-white/10 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl flex flex-col max-h-[90vh]"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {/* Encabezado */}
-                  <div className="px-6 py-4 border-b border-white/5 flex justify-between items-center bg-slate-900/40">
-                    <div>
-                      <h4 className="font-black text-white text-sm tracking-wider uppercase flex items-center gap-2">
-                        <CreditCard className="w-4 h-4 text-emerald-400" />
-                        Nueva Obligaci√≥n Financiera
-                      </h4>
-                      <p className="text-[10px] text-slate-400 mt-1">Registra tarjetas de cr√©dito o pr√©stamos para controlar sus cuotas y vencimientos.</p>
-                    </div>
-                    <button
-                      onClick={() => setIsAddDebtModalOpen(false)}
-                      className="p-1.5 hover:bg-white/5 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  {/* Formulario */}
-                  <form onSubmit={handleCreateDebt} className="flex-1 overflow-y-auto p-6 flex flex-col gap-4">
-                    {/* Nombre */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Nombre de la Deuda</label>
-                      <input
-                        type="text"
-                        required
-                        placeholder="Ej: Tarjeta Visa, Cr√©dito Libre Inversi√≥n"
-                        value={newDebtName}
-                        onChange={(e) => setNewDebtName(e.target.value)}
-                        className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                      />
-                    </div>
-
-                    {/* Monto Original de la Deuda */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Monto Original / Inicial de la Deuda ($)</label>
-                      <div className="relative">
-                        <span className="absolute left-3.5 top-2.5 text-slate-500 text-xs font-bold">$</span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          required
-                          placeholder="Ej: 5.000.000"
-                          value={newDebtOriginal}
-                          onChange={(e) => setNewDebtOriginal(formatNumberMask(e.target.value))}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 pl-8 pr-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Saldo Pendiente */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Deuda Actual / Saldo Pendiente ($)</label>
-                      <div className="relative">
-                        <span className="absolute left-3.5 top-2.5 text-slate-500 text-xs font-bold">$</span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          required
-                          placeholder="Ej: 2.300.000"
-                          value={newDebtBalance}
-                          onChange={(e) => setNewDebtBalance(formatNumberMask(e.target.value))}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 pl-8 pr-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Pago m√≠nimo / Cuota mensual */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Pago M√≠nimo o Cuota Mensual ($)</label>
-                      <div className="relative">
-                        <span className="absolute left-3.5 top-2.5 text-slate-500 text-xs font-bold">$</span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          required
-                          placeholder="Ej: 120.000"
-                          value={newDebtMinPayment}
-                          onChange={(e) => setNewDebtMinPayment(formatNumberMask(e.target.value))}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 pl-8 pr-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Fecha de Inicio */}
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Fecha de Inicio de la Deuda</label>
-                      <input
-                        type="date"
-                        required
-                        value={newDebtStartDate}
-                        onChange={(e) => setNewDebtStartDate(e.target.value)}
-                        className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition-all"
-                      />
-                    </div>
-
-                    {/* Tipo, Tasa de Inter√©s y Fecha de Vencimiento */}
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Tipo de Deuda</label>
-                        <select
-                          value={newDebtType}
-                          onChange={(e) => setNewDebtType(e.target.value as 'card' | 'loan' | 'other')}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition-all"
-                        >
-                          <option value="card">üí≥ Tarjeta de Cr√©dito</option>
-                          <option value="loan">üè¢ Pr√©stamo Bancario</option>
-                          <option value="other">üìÑ Otro Pasivo</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Tasa E.A. (%)</label>
-                        <input
-                          type="number"
-                          step="0.1"
-                          required
-                          value={newDebtInterestRate}
-                          onChange={(e) => setNewDebtInterestRate(e.target.value)}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition-all font-mono"
-                          placeholder="28"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Pr√≥ximo Vencimiento</label>
-                        <input
-                          type="date"
-                          required
-                          value={newDebtDueDate}
-                          onChange={(e) => setNewDebtDueDate(e.target.value)}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition-all"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Acciones */}
-                    <div className="flex justify-end gap-3 pt-4 border-t border-white/5">
-                      <button
-                        type="button"
-                        onClick={() => setIsAddDebtModalOpen(false)}
-                        className="px-4 py-2 bg-white/5 hover:bg-white/10 border border-white/10 text-white rounded-xl text-xs font-bold transition-all cursor-pointer"
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={newDebtLoading}
-                        className="px-5 py-2 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-slate-950 font-black rounded-xl text-xs flex items-center gap-1.5 transition-all shadow-md shadow-emerald-500/10 cursor-pointer"
-                      >
-                        {newDebtLoading ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <Plus className="w-4 h-4 stroke-[3px]" />
-                        )}
-                        Registrar Deuda
-                      </button>
-                    </div>
-                  </form>
-                </motion.div>
-              </div>
-            )}
-
-            {/* MODAL ABONAR A DEUDA */}
-            {debtPayModal && (
-              <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95, y: 15 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.95, y: 15 }}
-                  className="bg-[#0f172a] border border-white/10 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl flex flex-col"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div className="px-6 py-4 border-b border-white/5 flex justify-between items-center bg-slate-900/40">
-                    <div>
-                      <h4 className="font-black text-white text-sm tracking-wider uppercase flex items-center gap-2">
-                        <Coins className="w-4 h-4 text-emerald-400" />
-                        Registrar Abono a Obligaci√≥n
-                      </h4>
-                      <p className="text-[10px] text-slate-400 mt-1">{debtPayModal.name} ‚Äî Saldo Actual: ${debtPayModal.balance?.toLocaleString('es-CO')}</p>
-                    </div>
-                    <button
-                      onClick={() => setDebtPayModal(null)}
-                      className="p-1.5 hover:bg-white/5 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  <div className="p-6 flex flex-col gap-4">
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Monto Total del Abono ($)</label>
-                      <div className="relative">
-                        <span className="absolute left-3.5 top-2.5 text-slate-500 text-xs font-bold">$</span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          required
-                          value={debtPayAmount}
-                          onChange={(e) => setDebtPayAmount(formatNumberMask(e.target.value))}
-                          placeholder={String(debtPayModal.minPayment ? debtPayModal.minPayment.toLocaleString('es-CO') : '100.000')}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 pl-8 pr-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 font-mono"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Porci√≥n correspondiente a Intereses ($)</label>
-                      <div className="relative">
-                        <span className="absolute left-3.5 top-2.5 text-slate-500 text-xs font-bold">$</span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          value={debtPayInterestPart}
-                          onChange={(e) => setDebtPayInterestPart(formatNumberMask(e.target.value))}
-                          placeholder="0"
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 pl-8 pr-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 font-mono"
-                        />
-                      </div>
-                      <p className="text-[9px] text-slate-500 mt-1">Este monto se sumar√° al total de intereses pagados en el a√±o.</p>
-                    </div>
-
-                    <div className="flex justify-end gap-3 pt-3 border-t border-white/5">
-                      <button
-                        type="button"
-                        onClick={() => setDebtPayModal(null)}
-                        className="px-4 py-2 bg-white/5 hover:bg-white/10 border border-white/10 text-white rounded-xl text-xs font-bold transition-all cursor-pointer"
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="button"
-                        disabled={debtPayLoading}
-                        onClick={() => {
-                          const amt = parseNumberMask(debtPayAmount || String(debtPayModal.minPayment || 0));
-                          const intr = parseNumberMask(debtPayInterestPart || '0');
-                          handleRegisterDebtPayment(debtPayModal, amt, intr);
-                        }}
-                        className="px-5 py-2 bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-black rounded-xl text-xs flex items-center gap-1.5 transition-all shadow-md shadow-emerald-500/10 cursor-pointer"
-                      >
-                        {debtPayLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Confirmar Abono'}
-                      </button>
-                    </div>
-                  </div>
-                </motion.div>
-              </div>
-            )}
-
-            {/* Modal para Crear D√©bito Autom√°tico */}
-            {isAddDebitModalOpen && (
-              <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95, y: 15 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.95, y: 15 }}
-                  className="bg-[#0f172a] border border-white/10 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl flex flex-col max-h-[90vh]"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div className="px-6 py-4 border-b border-white/5 flex justify-between items-center bg-slate-900/40">
-                    <div>
-                      <h4 className="font-black text-white text-sm tracking-wider uppercase flex items-center gap-2">
-                        <Zap className="w-4 h-4 text-yellow-400" />
-                        Nuevo D√©bito Autom√°tico
-                      </h4>
-                      <p className="text-[10px] text-slate-400 mt-1">Configura cobros recurrentes mensuales asociados a tus cuentas monetarias.</p>
-                    </div>
-                    <button
-                      onClick={() => setIsAddDebitModalOpen(false)}
-                      className="p-1.5 hover:bg-white/5 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  <form onSubmit={handleAddAutomaticDebit} className="flex-1 overflow-y-auto p-6 flex flex-col gap-4">
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Nombre del D√©bito / Servicio</label>
-                      <input
-                        type="text"
-                        required
-                        placeholder="Ej: Pago Servicios P√∫blicos, Netflix, Cuota Gimnasio"
-                        value={newDebitName}
-                        onChange={(e) => setNewDebitName(e.target.value)}
-                        className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Cuenta de Origen para el D√©bito</label>
-                      <select
-                        required
-                        value={newDebitAccountId}
-                        onChange={(e) => setNewDebitAccountId(e.target.value)}
-                        className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition-all"
-                      >
-                        <option value="">-- Seleccionar Cuenta --</option>
-                        {accounts.map(acc => (
-                          <option key={acc.id} value={acc.id}>
-                            {acc.nombre} (Saldo disponible: ${acc.saldo.toLocaleString('es-CO')})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Monto a Debitar ($)</label>
-                        <div className="relative">
-                          <span className="absolute left-3.5 top-2.5 text-slate-500 text-xs font-bold">$</span>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            required
-                            placeholder="Ej: 150.000"
-                            value={newDebitAmount}
-                            onChange={(e) => setNewDebitAmount(formatNumberMask(e.target.value))}
-                            className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 pl-8 pr-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                          />
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">D√≠a de Cobro (1-31)</label>
-                        <input
-                          type="number"
-                          min="1"
-                          max="31"
-                          required
-                          value={newDebitDayOfMonth}
-                          onChange={(e) => setNewDebitDayOfMonth(e.target.value)}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition-all"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Categor√≠a del Egreso</label>
-                      <select
-                        value={newDebitCategory}
-                        onChange={(e) => setNewDebitCategory(e.target.value)}
-                        className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition-all"
-                      >
-                        {categories.expense.map(cat => (
-                          <option key={cat} value={cat}>{cat}</option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="flex justify-end gap-3 pt-4 border-t border-white/5">
-                      <button
-                        type="button"
-                        onClick={() => setIsAddDebitModalOpen(false)}
-                        className="px-4 py-2 bg-white/5 hover:bg-white/10 border border-white/10 text-white rounded-xl text-xs font-bold transition-all cursor-pointer"
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={newDebitLoading}
-                        className="px-5 py-2 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-slate-950 font-black rounded-xl text-xs flex items-center gap-1.5 transition-all shadow-md shadow-emerald-500/10 cursor-pointer"
-                      >
-                        {newDebitLoading ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <Plus className="w-4 h-4 stroke-[3px]" />
-                        )}
-                        Guardar D√©bito
-                      </button>
-                    </div>
-                  </form>
-                </motion.div>
-              </div>
-            )}
-
-            {/* Modal de Tutorial / Gu√≠a de Inicio para Usuarios Nuevos */}
-            {isOnboardingModalOpen && (
-              <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4">
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95, y: 15 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.95, y: 15 }}
-                  className="bg-[#0f172a] border border-white/10 rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl flex flex-col relative"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {/* Encabezado con barra de progreso */}
-                  <div className="p-6 pb-4 border-b border-white/5 bg-slate-900/40 relative">
-                    <div className="flex justify-between items-center mb-3">
-                      <div className="flex items-center gap-2">
-                        <div className="p-1.5 rounded-lg bg-emerald-500/20 text-emerald-400">
-                          <Compass className="w-5 h-5" />
-                        </div>
-                        <div>
-                          <h3 className="font-extrabold text-white text-base tracking-tight">
-                            Gu√≠a de Inicio R√°pido
-                          </h3>
-                          <p className="text-xs text-slate-400">
-                            Paso {onboardingStep + 1} de 5 ‚Ä¢ Conoce tu plataforma contable
-                          </p>
-                        </div>
-                      </div>
-
-                      <button
-                        onClick={() => handleFinishOnboarding(true)}
-                        className="p-1.5 hover:bg-white/10 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer text-xs font-semibold flex items-center gap-1"
-                        title="Omitir Tutorial"
-                      >
-                        Omitir
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
-
-                    {/* Barra de progreso */}
-                    <div className="w-full bg-slate-950 h-1.5 rounded-full overflow-hidden border border-white/5">
-                      <div
-                        className="bg-emerald-400 h-full transition-all duration-300"
-                        style={{ width: `${((onboardingStep + 1) / 5) * 100}%` }}
-                      ></div>
-                    </div>
-                  </div>
-
-                  {/* CORTINAS / DIAPOSITIVAS DEL TUTORIAL */}
-                  <div className="p-6 min-h-[320px] flex flex-col justify-between">
-                    <AnimatePresence mode="wait">
-                      {onboardingStep === 0 && (
-                        <motion.div
-                          key="step-0"
-                          initial={{ opacity: 0, x: 20 }}
-                          animate={{ opacity: 1, x: 0 }}
-                          exit={{ opacity: 0, x: -20 }}
-                          className="space-y-4"
-                        >
-                          <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center font-black text-2xl border border-emerald-500/20">
-                            üëã
-                          </div>
-                          <h4 className="text-lg font-black text-white">¬°Bienvenido a ContabilidApp!</h4>
-                          <p className="text-xs text-slate-300 leading-relaxed">
-                            ContabilidApp es tu centro de control financiero inteligente. Aqu√≠ podr√°s llevar la contabilidad completa de tu dinero, presupuestos, ahorros, deudas y suscripciones de manera 100% privada y cifrada.
-                          </p>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                            <div className="p-3 bg-white/5 border border-white/5 rounded-xl text-xs space-y-1">
-                              <span className="font-bold text-emerald-400 flex items-center gap-1">
-                                <ShieldCheck className="w-3.5 h-3.5" />
-                                Cifrado AES-256 E2EE
-                              </span>
-                              <p className="text-[11px] text-slate-400">Tus cifras y saldos se cifran localmente con tu clave √∫nica.</p>
-                            </div>
-                            <div className="p-3 bg-white/5 border border-white/5 rounded-xl text-xs space-y-1">
-                              <span className="font-bold text-indigo-400 flex items-center gap-1">
-                                <Activity className="w-3.5 h-3.5" />
-                                Balance en Tiempo Real
-                              </span>
-                              <p className="text-[11px] text-slate-400">Sincronizaci√≥n instant√°nea con tu base de datos Firestore.</p>
-                            </div>
-                          </div>
-                        </motion.div>
-                      )}
-
-                      {onboardingStep === 1 && (
-                        <motion.div
-                          key="step-1"
-                          initial={{ opacity: 0, x: 20 }}
-                          animate={{ opacity: 1, x: 0 }}
-                          exit={{ opacity: 0, x: -20 }}
-                          className="space-y-4"
-                        >
-                          <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center font-black text-2xl border border-emerald-500/20">
-                            üí≥
-                          </div>
-                          <h4 className="text-lg font-black text-white">1. Cuentas y D√©bitos Autom√°ticos</h4>
-                          <p className="text-xs text-slate-300 leading-relaxed">
-                            Crea tus cuentas monetarias de activo (Bancos, Efectivo, Tarjetas) o de pasivo (Deudas/Pr√©stamos).
-                          </p>
-                          <div className="p-3 bg-yellow-500/10 border border-yellow-500/20 rounded-xl text-xs space-y-1 text-slate-200">
-                            <span className="font-bold text-yellow-400 flex items-center gap-1">
-                              <Zap className="w-3.5 h-3.5" />
-                              Alertas de Saldo en D√©bitos
-                            </span>
-                            <p className="text-[11px] text-slate-300">
-                              Configura pagos autom√°ticos mensuales (Servicios, Netflix, Arriendo). Si una cuenta no tiene saldo suficiente en la fecha programada, el sistema te enviar√° una notificaci√≥n emergente nativa a tu navegador.
-                            </p>
-                          </div>
-                        </motion.div>
-                      )}
-
-                      {onboardingStep === 2 && (
-                        <motion.div
-                          key="step-2"
-                          initial={{ opacity: 0, x: 20 }}
-                          animate={{ opacity: 1, x: 0 }}
-                          exit={{ opacity: 0, x: -20 }}
-                          className="space-y-4"
-                        >
-                          <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center font-black text-2xl border border-emerald-500/20">
-                            üìà
-                          </div>
-                          <h4 className="text-lg font-black text-white">2. Control de Presupuestos y Alertas</h4>
-                          <p className="text-xs text-slate-300 leading-relaxed">
-                            Establece techos de gasto por categor√≠a para evitar sobrecostos mensuales.
-                          </p>
-                          <ul className="space-y-2 text-xs text-slate-300">
-                            <li className="flex items-center gap-2">
-                              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                              <span>Monitorea tu progreso con barras de estado de color.</span>
-                            </li>
-                            <li className="flex items-center gap-2">
-                              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                              <span>Recibe notificaciones del dispositivo al alcanzar el 80% o 100% de tu l√≠mite.</span>
-                            </li>
-                          </ul>
-                        </motion.div>
-                      )}
-
-                      {onboardingStep === 3 && (
-                        <motion.div
-                          key="step-3"
-                          initial={{ opacity: 0, x: 20 }}
-                          animate={{ opacity: 1, x: 0 }}
-                          exit={{ opacity: 0, x: -20 }}
-                          className="space-y-4"
-                        >
-                          <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center font-black text-2xl border border-emerald-500/20">
-                            üí∞
-                          </div>
-                          <h4 className="text-lg font-black text-white">3. Metas de Ahorro y Deudas</h4>
-                          <p className="text-xs text-slate-300 leading-relaxed">
-                            Organiza tus objetivos a largo plazo y gestiona el pago de pasivos de forma estrat√©gica.
-                          </p>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <div className="p-3 bg-white/5 border border-white/5 rounded-xl text-xs space-y-1">
-                              <span className="font-bold text-emerald-400">Metas de Ahorro</span>
-                              <p className="text-[11px] text-slate-400">Registra aportes y mira el indicador de porcentaje hacia tu objetivo.</p>
-                            </div>
-                            <div className="p-3 bg-white/5 border border-white/5 rounded-xl text-xs space-y-1">
-                              <span className="font-bold text-rose-400">Control de Deudas</span>
-                              <p className="text-[11px] text-slate-400">Lleva el control de pagos m√≠nimos, cuotas pendientes y fechas de vencimiento.</p>
-                            </div>
-                          </div>
-                        </motion.div>
-                      )}
-
-                      {onboardingStep === 4 && (
-                        <motion.div
-                          key="step-4"
-                          initial={{ opacity: 0, x: 20 }}
-                          animate={{ opacity: 1, x: 0 }}
-                          exit={{ opacity: 0, x: -20 }}
-                          className="space-y-4"
-                        >
-                          <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center font-black text-2xl border border-emerald-500/20">
-                            üìÑ
-                          </div>
-                          <h4 className="text-lg font-black text-white">4. Manual de Usuario en PDF</h4>
-                          <p className="text-xs text-slate-300 leading-relaxed">
-                            ¬øNecesitas una gu√≠a detallada para imprimir o consultar sin conexi√≥n? En la pesta√±a de <strong>Configuraci√≥n</strong> encontrar√°s el <strong>Manual de Usuario en PDF</strong> interactivo, listo para visualizar o descargar en cualquier momento.
-                          </p>
-                          <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-xl text-xs text-emerald-300">
-                            üéâ ¬°Todo listo para tomar el control de tu contabilidad!
-                          </div>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-
-                    {/* BOTONES DE NAVEGACI√ìN */}
-                    <div className="flex items-center justify-between pt-6 border-t border-white/5 mt-4">
-                      <button
-                        type="button"
-                        disabled={onboardingStep === 0}
-                        onClick={() => setOnboardingStep(s => Math.max(0, s - 1))}
-                        className="px-4 py-2 bg-white/5 hover:bg-white/10 disabled:opacity-30 text-white rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1"
-                      >
-                        <ChevronLeft className="w-4 h-4" />
-                        Anterior
-                      </button>
-
-                      <div className="flex items-center gap-1.5">
-                        {[0, 1, 2, 3, 4].map(idx => (
-                          <button
-                            key={idx}
-                            onClick={() => setOnboardingStep(idx)}
-                            className={`w-2.5 h-2.5 rounded-full transition-all cursor-pointer ${
-                              onboardingStep === idx ? 'bg-emerald-400 w-6' : 'bg-white/20 hover:bg-white/40'
-                            }`}
-                          />
-                        ))}
-                      </div>
-
-                      {onboardingStep < 4 ? (
-                        <button
-                          type="button"
-                          onClick={() => setOnboardingStep(s => Math.min(4, s + 1))}
-                          className="px-5 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl text-xs font-black transition-all cursor-pointer shadow-md shadow-emerald-500/10 flex items-center gap-1"
-                        >
-                          Siguiente
-                          <ChevronRight className="w-4 h-4" />
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleFinishOnboarding(true)}
-                          className="px-5 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl text-xs font-black transition-all cursor-pointer shadow-lg shadow-emerald-500/20 flex items-center gap-1.5"
-                        >
-                          <CheckCircle2 className="w-4 h-4 stroke-[3px]" />
-                          ¬°Empezar Ahora!
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </motion.div>
-              </div>
-            )}
-
-            {/* MODAL PARA REGISTRAR APORTE MANUAL A META */}
-            {depositGoalModal && (
-              <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95, y: 15 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.95, y: 15 }}
-                  className="bg-[#0f172a] border border-white/10 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl flex flex-col"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div className="px-6 py-4 border-b border-white/5 flex justify-between items-center bg-slate-900/40">
-                    <div>
-                      <h4 className="font-black text-white text-sm tracking-wider uppercase flex items-center gap-2">
-                        <PlusCircle className="w-4 h-4 text-emerald-400" />
-                        Registrar Aporte Manual
-                      </h4>
-                      <p className="text-[10px] text-slate-400 mt-1">Meta: <strong className="text-white">{depositGoalModal.emoji} {depositGoalModal.name}</strong></p>
-                    </div>
-                    <button
-                      onClick={() => setDepositGoalModal(null)}
-                      className="p-1.5 hover:bg-white/5 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const num = parseNumberMask(depositAmountInput);
-                      if (num > 0) {
-                        handleDepositToSavingsGoal(depositGoalModal, num, depositNoteInput.trim() || 'Aporte manual registrado');
-                      }
-                    }}
-                    className="p-6 flex flex-col gap-4"
-                  >
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Monto del Aporte ($)</label>
-                      <div className="relative">
-                        <span className="absolute left-3.5 top-2.5 text-slate-500 text-xs font-bold">$</span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          required
-                          autoFocus
-                          placeholder="Ej: 50.000, 100.000"
-                          value={depositAmountInput}
-                          onChange={(e) => setDepositAmountInput(formatNumberMask(e.target.value))}
-                          className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 pl-8 pr-3.5 text-xs text-white font-mono focus:outline-none focus:ring-1 focus:ring-emerald-500/20 transition-all"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Nota / Detalle Opcional</label>
-                      <input
-                        type="text"
-                        placeholder="Ej: Bono laboral, Ahorro quincenal, Sobrante de mes"
-                        value={depositNoteInput}
-                        onChange={(e) => setDepositNoteInput(e.target.value)}
-                        className="w-full bg-slate-950/40 border border-white/10 focus:border-emerald-500/40 rounded-xl py-2.5 px-3.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500/20 placeholder-slate-600 transition-all"
-                      />
-                    </div>
-
-                    <div className="flex justify-end gap-3 pt-4 border-t border-white/5">
-                      <button
-                        type="button"
-                        onClick={() => setDepositGoalModal(null)}
-                        className="px-4 py-2 bg-white/5 hover:bg-white/10 border border-white/10 text-white rounded-xl text-xs font-bold transition-all cursor-pointer"
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={depositLoading}
-                        className="px-5 py-2 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-slate-950 font-black rounded-xl text-xs flex items-center gap-1.5 transition-all shadow-md shadow-emerald-500/10 cursor-pointer"
-                      >
-                        {depositLoading ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <CheckCircle2 className="w-4 h-4 stroke-[3px]" />
-                        )}
-                        Confirmar Aporte
-                      </button>
-                    </div>
-                  </form>
-                </motion.div>
-              </div>
-            )}
-
-            {/* MODAL HISTORIAL COMPLETO DE APORTES DE LA META */}
-            {historyGoalModal && (
-              <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95, y: 15 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.95, y: 15 }}
-                  className="bg-[#0f172a] border border-white/10 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl flex flex-col max-h-[85vh]"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div className="px-6 py-4 border-b border-white/5 flex justify-between items-center bg-slate-900/40">
-                    <div>
-                      <h4 className="font-black text-white text-sm tracking-wider uppercase flex items-center gap-2">
-                        <History className="w-4 h-4 text-indigo-400" />
-                        Historial de Aportes
-                      </h4>
-                      <p className="text-[10px] text-slate-400 mt-1">Meta: <strong className="text-white">{historyGoalModal.emoji} {historyGoalModal.name}</strong></p>
-                    </div>
-                    <button
-                      onClick={() => setHistoryGoalModal(null)}
-                      className="p-1.5 hover:bg-white/5 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  <div className="p-6 flex flex-col gap-4 overflow-y-auto flex-1">
-                    {/* Resumen de ahorro */}
-                    <div className="p-4 bg-slate-950/60 border border-white/5 rounded-xl flex justify-between items-center">
-                      <div>
-                        <span className="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Total Acumulado</span>
-                        <div className="text-sm font-black text-emerald-400 font-mono mt-0.5">
-                          ${(historyGoalModal.currentSaved || 0).toLocaleString('es-CO')}
-                        </div>
-                      </div>
-                      <div className="text-right">
-                        <span className="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Monto Objetivo</span>
-                        <div className="text-sm font-black text-white font-mono mt-0.5">
-                          ${(historyGoalModal.targetAmount || 0).toLocaleString('es-CO')}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Lista de Aportes */}
-                    <div className="flex flex-col gap-2">
-                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Aportes Registrados ({historyGoalModal.history?.length || 0})</span>
-                      
-                      {(!historyGoalModal.history || historyGoalModal.history.length === 0) ? (
-                        <div className="py-8 text-center text-xs text-slate-500 bg-slate-950/30 rounded-xl border border-white/5">
-                          No hay registros de aportes en el historial a√∫n.
-                        </div>
-                      ) : (
-                        <div className="flex flex-col gap-2">
-                          {historyGoalModal.history.map((h: any) => (
-                            <div key={h.id || h.date} className="p-3 bg-slate-900/60 border border-white/5 rounded-xl flex justify-between items-center">
-                              <div className="flex flex-col">
-                                <span className="text-xs font-bold text-white">{h.note || 'Aporte a la meta'}</span>
-                                <span className="text-[10px] text-slate-500 font-mono">
-                                  {new Date(h.date).toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
-                                </span>
-                              </div>
-                              <span className="text-xs font-black text-emerald-400 font-mono bg-emerald-500/10 px-2.5 py-1 rounded-lg border border-emerald-500/20">
-                                +${Number(h.amount || 0).toLocaleString('es-CO')}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="p-4 border-t border-white/5 bg-slate-900/40 flex justify-between items-center">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const targetG = historyGoalModal;
-                        setHistoryGoalModal(null);
-                        setDepositGoalModal(targetG);
-                        setDepositAmountInput('');
-                        setDepositNoteInput('');
-                      }}
-                      className="px-3.5 py-2 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-300 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Agregar Aporte
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setHistoryGoalModal(null)}
-                      className="px-4 py-2 bg-white/5 hover:bg-white/10 border border-white/10 text-white rounded-xl text-xs font-bold transition-all cursor-pointer"
-                    >
-                      Cerrar
-                    </button>
-                  </div>
-                </motion.div>
-              </div>
-            )}
-          </AnimatePresence>
-
-        </div>
-      )}
-
-    </div>
-  );
-}
+                                            <div className="flex items-center justify-between bg-slate-900/60 border border-white/5 px-3.5 py-1.5 roxúÏ}[s«z‡{~Eõ—1¡ò Ô≤ÕC…êåÑ∑îNŒQ¥qs¶	å4òÅÁBÊaUí™}€≥…∆ßˆ·T™\Œ√ÓzW%Âó≠<.ˇâˇ@¸ˆ˚∫ÁéπÙÃÄ§¨™lÉôÓûÓÔ~uï©ÕK}ÈÒëRü={B¢Ë‘∂Èò=Zrÿ•”º¥…πi8Õ3SW	øÚv§9å(t¢9T◊æb‰\góÆçÌ¶¬áYdH'ÕÕ“ñ¯ßoæ˛œ{k¸œä#\ÈÙåÈ◊µôŸâóÎìÀWblù:¨π≥æ.6«0≠1Öo\Òmh[ù∂tfù—5õ+’VRÒ©ƒÍØæà§Nï7‚œ±iò‰¡ïJßwL?"Î‰3≤ÃÔfcfQ]mnØØ/ì]Ô¢≈ƒÖÎ/ÆÀojröè¯∏À◊˛¸-«‹7™≥Åci∆∞±ÃÏfo∞ºJÆ»X3¥±;~jQ≈—L£´5«ﬁ%õ‰zÂ˙∂toM’.ˇQ©gÆ÷˛ÑÏk∂Câ »)µ^3á⁄¯˜Åy°ç5@”&jQ¬l¿¶ÓÕ˜î¸…Zπ∑ŸÉeE°î„!˛Ø©òzEåòNŒ%yÙò\ï>m≈4lá8ómEÈ´‰¡Å`®1]iQE1]√ÅÎø˝mÏ≈Ö}°}ıóßSG1ÊÑΩYÏ÷πf®äØA[¨Â—#]+U'R·45›ÜYÜÃÈ )ö÷¥+.¬µÔ“ÃäÎ≠<≥f˜|;òƒôNõeÕPÃ1[∆Ÿ∫61˝ÎCãŸÊr’… |◊Núû≈‡GE”5ä∏8∑¿ÃÀ˛e',=£≈◊2H£ÙÉ*<F»6}t;¶©e…à¯DpÔlËÒÑOw÷◊∂◊…ôi©¿≈?ÇeÆm¨ìëy¡¨›ÿ’Õub†"”ﬁº‘…§π’⁄!éE[√nR]')ò7Yf‘.¬ ì•
+ØPûä„'ïÓ˛c9‰µk;⁄˘¥y∆ú∑åï≈…Èº˝®<¡ÃW_xÏùãwûúÍCbèÄGΩiÆ#˜hﬂ:vLΩg?¡`llæ÷™%¡±*?^Îix~¥;0î5`„,ö"=¡§∆…·QXe∂biƒ$F˛>∞ÄÍ€à9⁄©µŸ∞ï7 ÷∆Ns˛·H˛÷¢ìö{"+¬Ç8Ws&ÿˇﬂ˝å4¬o-–(gëkÜ9>≥ÿ
+
+ŒÔ…1‡í¢M®æ\Á®™äÀâ1R˜MÏ’C‹´ˇ˙ünoûåÛπäÅ≥?}=ú˘‘„›O®:d•Öœô:s«4jÇíittMyÛË™±Ç€à™ŒNÕ·Pg'1π£¡Ÿˆ™'¢îVíümÈÂ'x°Ê;π‰X:ôr,ıC¿‚‹Zq-€¥öS„˛†ºÙú¸¯Ç
+u1’(<|]‘Qî1í˙õ/ÑDo€D≠nÆÀö0CEµÜ˘´¢„3ò4∫&q%≤¢ñ˘¨ßµLõ≈fÂ"ì7Ä‡•kk:#8Œ·hπÊÙ¿˙kçPõ
+Á …èˇ¯˚ˇ¯?G:ë´ª9ß˜”7ﬂ|Ké√KªxÈˇL⁄Ü´„√u…¥ µ¯jMßŒ„UÃëßÅÄQm8r°≤é õn˚±«Q€œÉ+°Eﬁû≠'¸ÑS	{O>@ªÈïÛª±˘D∂ß&Á.Á|’êGàv(ÿm‘±êU?1ùõ“u'¿©±"’d‹Û`€©L€[™√N/ÅW◊d–ë-«-çÀGûR=√ˆ<]{Ü?˙Z®qÇ’gıi™˚åFû‡Òr}ù<¸8ö£√wÃâGﬁ|ßÆjÁ¸¸«&=\zÊRK•Vùâj
+≤∞ºiÙÄﬁ6∑»®πµD÷Ê,!è4Ue±«ªöÅå{È±èıÚê'Ωì∏ƒtàÑ(®°ê~o©v‚HÂ±Ç°B
+2Âa»\0°ß—38¯˚‰ÔŒ√mŒÙÎÀGÛoj<ZÈY‰r]fuœ„~“’.4US´≥:n„µ@,Ú·áh#∑Òo;ˆ≈Û◊ë«dØW1D„')"ÑÜa@òO÷Iñe1¡nf-æµ%âìCÇ˚%45w2añB·L Ωï7 §5ﬂjj«´˘‚àÊéQ)∞T]Ÿú∑9¥4·x“630∏Îf¬@XOíÅ}{{ïhúÕTˆ»q_äv-'˚éÅò◊‰·:ZY6—∆≤1+§	ÀX*≤‘6`Ê˝∂∏Œ\z◊†h«¨Õüë/‚◊ÆWææÌyX
+Sñó¿V±–M?Ω˙KèqIπJ÷ \VWS'd•ñ:w?|ñ\ô«qk+èx~≤´¢°^˜!È9⁄ó.è® ‰‰]Åè!¢ˇT∆°+îEuÄ/|úŸÛB˚ó:ö3]©√PS‡?”Ã∑µûÙºF≠}>uâXpëæÑÿt+<ÌÄNé5#Œ‘PqüeMQQD;ΩL¡jÚ ^µŒ5ﬁßÒƒ4uFçï÷kÀÀ´dd†ﬁÛUqIp3á})ˇ!+tXèß	x¡txùÄº3›çCø0y¡}êWì´√"ÔÎÙjÍ8TçŸlåñ˙Ã¬	≠KAjkÊl«œá©£s&Ù{õ9O]]…ƒ°˛òYÍÆº\ıYÀµÙô}¡PÀáo9oR∫S©2âM7÷¡ÄÛ≤"‘¢≤«ï ]õ‹*œAê1§¸Ñò∂’◊ Ëô[û/`[üR≈q-Z_≠ké®öï≈≥äñé»+Îá(ΩÆíHø¿µ‘ù◊+âîZc¡8Öc‰Û™7[‰Ep⁄ﬁ%ßÌ'˚m“9:8nwN€¬4†‘çΩ=0U/ê“°g:[.Ê5)Fﬂpì¯Ò€!ˆà™Ê[¥ˇÃZz∂≈ÅTY?©\«®¨/î$ÌLì3©»ºΩ—véÊJä““„fª∫/Œıùí'7ˇnÉ⁄£“Ωµ—∂ƒ*ÚÇf¬àˆ∏%¥w/˙( óı’@é6 ô5≥pÄ¬@˜b©%yöh Ÿo·ù^∞µâ‹ÉË§Íz>PàÀRrÊﬁÄQK≈y›C‡t£Û;+«ˆ{;4Aÿ!ÃP‡ò,jôÜPEb ¢ò¶‚√Ô:Ä	™-pN®Œ¯ù<-Yñ&GùÄcñ?#WŒuƒ‡&uSnc9yâÔÎ9o^T);wÇÉédï¯G¨”	¢ëùﬂsFå™≤Ïcœ±bÙ,ÉZ$Ø!»4G0¥ÑíãO èÔ} îê
+gT{§Æ0÷qÎÀ\°åÛJX1#‰Cr
+ZÌFçRò¡ãö◊Î«G˜Ñ—˘-õG«,=>@ü˜¸WÎ†2√Ωñ$Æï@√=ÁÃTß≤ã¯7Â;ó+ÂuÓ(AÁ÷sƒ#j∑C•¯—¨íå\zÔî‘•<+R∫ÜÖN¡“k∫ãÏô
+Y3HÍ#â/2d?PŒ”ÉaJZØˆ5Åî[I·ÌÂ∆∆‚‘y^ <Bò˜ó~5ñOóW^ÆøBUy†‰ŸJ…†F@liÊZ⁄6kIYzL/õoõ/7◊K2No*{Y◊ïÙ‚´§qøí.œÛú0ﬁ√do‚9µ?}ÛıÔf÷Q—™QZeü√!ó€x:E˝›éÂ‰5’òŸ.#;a´bˆ»ïTéHy√QE®ê“ fÊ q£r∆≥„ï∏ ¸åh›¸˘ om‹hîîK¸œ˝%⁄÷ÃDÕœ»ﬁàf.Vt˚Ãyßô›«™«Uô™π„¥(
+FŸÃ2…œ/µ—3p«ìÎŸ•C’yÇ7^çg”ë∑L∆è™ÆO˙jÆŒ“\wi$ï*Ó*çx>˘Cuù’£HÍÖÅ‹Ÿ|‹2ˆ˚Ëgé£Ñµ16^E7Ì›eŒÊ	~:ì'òÊ ΩΩD¡w&5˛ìÔ8˝Ø|¬_Ö¢9ÔnR_5ø˝ô´∏≠®íÜU9ú‰¬?‚ñ≠ ¡ âlN«f	Hzò∆N…(ëå‡ﬁêäH¶	∫ô∞Fï~˘JQ1!u¬’ÖLÎnTÆ]V1\c˛J√ııŸ„¡…ÕüÖzU@lDÜÓåAd_åáÊ»Wc∫µº€ÚÀ∏Øú‹˚ÁÚôº5#ÅÁ∆+ÊñV{k…¥ÛŒˇÛ≤˛Ç§Á:YïËqJj+˘€™ÚW=îŒÉ"270öcFÈ;üGö»Ω#‡IMΩ©`r(K†Â=‚¯)™(ê0Ω¨În≈(úy›zh„V⁄x–>nìnè<kNèeC«trÔÅç≈ôzslîqΩÕ#∞±V‰‘¸†m†€q˚E©`;ÉáûQÀÃ>c&˙NuÌ+åûìûªùêLÓFÍb¸•vÊäÙ∑âiEsU™í5¢ªCŸäíÅô“>(·sÚ˝Ãœ∞™&∫û¸@`WÆ¬™(òa%Ìÿ
+ÜÂÙG$ÈSüMò„!ö…ÏŸ¶‹|èı?§
+∫jÁ§Ò,ı•7Ò´˝Î∏"éÈP}ó¨Ø
+Ë›%/_ëkô¡£#µ¯(‰#u√uà“CÈ[◊°T+Û∏Á•ÉQäÔæÂÂ}Éh∂‘=õk6´·.É]à»E∏!èW$"rºx*Øw9aÜÕ⁄ ºÃè†#l?‰#‚x˚µJ÷WÃ7$&*·û,L5´±Ts}˘∫%ã.>WGgØô‚¥Ä¸Y≥q$ZAj˛yØääµØ ﬁ¸£†∆ÙU)O±ÿÔâÇ—^‘µ8#j4¯»HÆ%œcÖ¸	ŸXóÂ*Ì
+S·ΩWMf∆“›•XÍv
+#›
+kˇÅ»¢<N)µ∑≠‚ØÆRF∂†	Ø_aÕôIŒU4ı4NHÏï∏q¸¿Di˘}m r*åzaW~Öâ+ÅCÇ&'s&v•fUtYPà⁄)"F∆í˚ı‡*B:2k&î|È≤UæÇé®)`Yº—¿±eÇ,%‰Öru „™ÒH˙Ö 7>´`N“Ì1ê"ãÖ˜ÇÓú$´∫ ∞õÎ_‹¯'ˆ◊ÀÒ¥ûhU°Ä_ﬂÎÉ¥iGbÿàk56ﬂ±ù©Œ]]–äú—.f™Úm˙Ç\_?Ædz®ñ'Yg\‰åcÕP®I ÆºW@*†OJ$µ3£ï: f•DÖïfX1mÎàñ ≈o≠DövîıÊÑ≤Àldx±^-—'ò;ø®ﬁÆÅVÔ•dX≥ß<’yÊ÷Ú'KwçÜ.{M™V◊®Ä7ÂB†JNPÍvIÒZŒ∏'9s·ú≈ÒP2∆∫Jœf¨-kE{kcAªï:dö≈ÈŸvã‹|›}æ¥Kûû∑O˙G©4Ï
+ı⁄v`™ÆÓô]€•ñffö˜¬ı§æ“å•1∞Èçïnc◊Õ—®éÃ¬DÓÌLπÌ˛Zœu˙ÓRCö≈ûŸ‡œd>¬.5'eéfˆ$°ÀüS]ãÎÆ`kc'Îô<Ω:¶Hoàn”ˆ$d<O€'⁄;Âﬂ„ﬁ…”˛>iÙÛÁœ˚Ωìn{%ì;%˘,÷–D‘L+*ò≠ﬁ◊µ?Ã¥œ≤çàÍ∂]E≥MÆïûŸ¶Ó¢Â÷ú4_¬πˇ‚·|ˇÀ[‡Tõ\%|õ;q±ÍLw-Òf¬’dü”4L,D[@:§˛‰L,)íêÈfÀ¢ÃÍ=E˛Î§“¥îûƒ@üÙ0ˇ$ºì‘£¿”~•∏ñÛ=∑ô’bc™Èüµîµ⁄Nc}X‰s4ôw®ÕÚiÒ3ÙÃtsåı˘qnﬂVﬂ¢ƒˆ%^3îú=‚“ú∏∫Õè1üWIöEJ‘ﬁh´D_·
+G§¿ŒÓ/»£≠‹9'i*t¬I+*ã‹0)öp6Aâ≠äeË:†<+ˇ©fÅîlZlomRoßRîõÙ>Wcöc+ÁπÚ92væ’≤ºì	+2äËy2,wzÙÅä9ºÄ∑jZ§Òºﬂï2•â¶Qìé ü≠ŒèGNÏúóu∏±#ÙenœÅ>Ñ"©lÊÅÒ´h+
+¥˚:ÿÉõÔS5=Ãcpæ’O6I"µ"«ùHÍ+
+Ùédeáfn'x≈Œt/ãÆPë(æ‹1·'ìÙt¶8–M)ä*˛ü˘ÕtGõ§≠(Ã6+ùv‘éùÜ“≈áa∞∑§Kj¨˙'~ùç‹S)¿ÀÜá≠)p˚å‡ä=2-æOµ"7ÍfµÆêAÜÕqM"¢iﬂöÆì∑ÍYv°ìi1IŸëq~$ìLóG@¨é7MˇNi±ú“˘±0.MƒDèë	fnFÓ¡¡Nπâ*‹\»*pztòeQãòÕà6 r  ?ò)@í“IÔiÔ§wÿÈ∑‰◊§}Í/ˇñc∆ª=ÁﬁıÕPµ°yájÃ<ÇhÚ*îUä∞Ÿ0«ÅôÏÃÿoüä˝y«;g¿ˆç7q÷…@≥a1y–ç¡3Ÿ?üõ÷(ÿ¿=£≠Bê∞Á¨QÅú§àsMg≥&ÿå…ÙœDT9‰˘Ù6Ìb–o´CÓ8úâ˘âó¥à;}ÄVEJ¬y+√rÿ¬r¥∑∆')XàfL\ßÄ;äí≠∏Ç¢àœ™ª ﬂ∫·ŒÀ∏iÅ¡π·¡Û≥yû«áh∞ñC≠!sZ|äBÉÁÙs6Ççc÷£•Sóà:ƒ$ºHB—k§28ôÆƒÜÑ,
+eÀ≠∏¬ÂK)äkÔõÂŸ9H3ºK(nÄ2˘í†hz—XÏKÙK5˜∂\L-vqÁ,ÙYF˙™féã:ØWÈÿP{(„oΩtÛ^–ÌÖ¯Ü!Å^0	¨CÎ!^Bu∏⁄†LãM˛hÂTµﬁÙê«4ÖWL¿RÁËx)´MdÂKè·F“x@ö‰îõtL(èF£=ƒò•'>Ë M7ä…ª7?Ë‘b6ÈŸX%‘5@D0lVcΩÁ'rkÄI„«ø˝XEœµÍºˆ¡_ M	7F˜¸Ä]jJΩoü‰¶Ü£S∑èïJÃ
+ 'TN¬5Oî–£¸@	˚(Oû”ØnùÓYsÈP"˛´Ä˙-h`⁄'ÅÃñ§ ˆÑﬁ¸à÷çﬁ†:
+Ç~'7õ1‘5{ìVül‚»MvlZé;to˛∑M«ß’Á;∑‰Ê{jQ„ÊR¶{zr;$•Ü	¥7“8@´mxéI.l¬øŸ
+–ˇl´7…}ËJæçô’u*ß*ÂØõí©*≤i¨Â˙dÃñCàPπ”jYGÉáL‰e"q€£Q≥ùˆÚöQd◊ÊP∑≈MºòΩ/'.3S–%
+0@ºS˙rÔÚÅ3J<gò6á…+!˙OZ\8EÇ2‹¨Hm©ÿÏÛ©í\“Â˝!àJ≠7Ô+~w+ÅûLÒ0∆ê| é˜1L≥>f.8‘ò'√ÓXÊ¯Ê[GS8l+–ÔÖSg.v,{K:d¯Íe·i_M8˜ò∆Ú*·ÎÉ+=[\¢p¶5≠›$ˇY&◊´≤„+”3Ø%ZdäéI˚+Wèœ°L1Z≠‹∞QŒhj;ë·€cÍh∂ìxÅâkMtV~xXjdÏõøüQ+>rP¿¨Ã¿ËÛUFVj	G?¿ãpÕåOÑCKLJd‹!ÒñÏ*_®§l/4—V“*äüY¶áˆ(K∞;oø“´Ãx1∆|oñÂ•W° Ó†9ó:~JRú◊y/&ı®œÓ<^≥ì¬Ï"¡ÿv⁄ÛU⁄cŸ:wÚÃo¶>|ú˜˘323À‘‘ìNÉè|§][‹%˙@Ä&?òæDö},ñ#LP‡√qTñ˛ó2ãb¸Áƒk;¶qÆ]+L∞:4E‡ö◊¨ß}Aå,ÍV;”ŸòW2	∂B+Ù"uµ∏(AíçoÂµ:Á‚¿“„∂Œ,l–;MÏÜTÏœååQ‹;£.5QßÿdâÙ◊è’RBµ$K.»x^}°åòÚÊÃº,f¸N¶>∫¢*Äñ¬Tãë∆⁄"‘ïØﬂÆf<mß€∏"≠V+u∆UôróvVoùRπ+)QT¡≥NãT.YÊ®ÄH…âôÔ L&ËJ6]Á±kèﬁeêƒZwë·åÄº5ÄƒÖcw ¯oPy_W£C„Ê€y«â$Ï«}⁄’ÜÃŒçÉü˘¿dtŒ˜*ã&ΩIú¥Õ£ΩÚ◊¨j6ñ'S„éCì™ é‰Ôe™k/∫Ö3%—J&≤wmnæ\o}˙…´§]π j5L`Òt}ËMÂ}èEòœ™J€Eàt©ﬂ¸ìOŸ]T©ûπ‘R©°ö Òº4j€+=9%‚'êú@Õ◊L;7∞ΩXúﬂ[√¿Çÿ◊úüRC—Ω78mwo~78Ìwx(Ïü˜I∑∑‰v{'ΩŒÁ3?~G2ãj…›z<ÍR¿'ûj–EçY&è=fÄTQÙßåKÆ\
+”D§¿zÚchúRá†∂bïñ1Ó©Œ8™y·∆«‘±4x@3Q„¥M]S·ºeX¨lI7Q$j(∫.≈[Í@[¸ÊÉaqd≈b™ÊòÀ+aΩ.wºJ®‡êÓò|∑€@ÕÃUâéÄ~#5eâŸ˘ùsù€`é…õ'âhzã)zX∫Ó’¨ùE‡ïû‰òaàôJ‹≤˛‡äØÎ±hêúW€+∑$[[\°Çı*ÊæUØm-'úYQÖ	Q‰}†
+¢ì.÷Í„ß– T=ª™ £A+Wzz%Ø§súﬁ˜9Â≈ÙN£Ì∫ÔÊDú∞„‚TfNEÀ!¿∞nÅgÚ*hÌ1Ô•=Ökr"¨)Z Ré7qlKé/NYn 
+JbEU1‘cŒN¡“◊ƒuÏl±~kØ4TK±1Ô’ﬁoNV≥¥¸<ô©ˇÄ ÑTèEQMT1Kä›õ±¨˙aRŸùÌ£–<◊Pl‡8ﬂ4ã“≠˜#çÈj≠)ÂÛ1•Rß0⁄….¿W®ñ∑5 Z¢?7õQ,™ÜŒÜÁ˝.˘êt¥s`Ê&i˜ÕÕùá†#ÌL>[π"µ/¥W∑2 èòxy…‘BL;um¢ÚEûJúç%‡næ5˝√KåL,”YDÖ± Fo≥◊kë}êP,6‘y> ±Ÿ–µP{¡/AÖÇˇ"ﬁbe9ù[µlìL®E…ó.<dÍ@Ïo˛ùL\¶Úql˜s¢u¿Ûæ]hÜÇ∫(°ƒqq3[F≠ú∫µqèªèüˆü=?iw˙7_ÓíAæÙªÌÓ*Èˆ«GÉ˛iˇ≈— œ|ø˝¢G‡»OOÚrqSå9≈=Ñ)(•*n>ÓÊ¿rjñ∫ı›˜ˆÕT¥ù!
+ÖaYÉ º|«+Ó≠LÇP^∆0˜¿—Jµ¢*—RÈmR¡$eIA!≈!6s˙ˆ	†±√˛åMLïÍGf4ÀeÍì⁄NÀviÌ∆“Oﬂ¸˛ÔI˚ÃÚ¶"å˚Ä4ÑNrÖü»XúßK≈eÈäXrû˜<;]#VÅ  ì∂÷gπºòN~DK°&ˇÙ
+˝%ÖÕòºR@2‡∞ÁÇt˛¬§¬A/êœ(O¢@CcÈ2ã©¶÷vFS%3xπL‰>ÀCNÊî.ª†∏éÕ$'ó∫MÓ¶v,r‘yõ[s;(SUxd°›˝æàìH‰Á€™ºq'ò\ƒ”)L|ùûG >ºˇh˛9µ‘ÆÖı5jWwW7\P›Uπk‡ÑÅf•Ûh\ùq–¯úQ›µ4B
+»å◊øXπ"ÇY^Â±]üûwƒØLΩæ{¿q•£YäŒ≤öeïß›2Òt∑ ˜NGáÌ˝˛oƒÓyÎ∂ü?9jü†t⁄;hÁwn*+o¸‰‡g(PŒKèP+#,Z¿—™KÌ—ô	ƒ`’/Ê0Âπˆ≠äƒi§™±¿DGPçA HÊ
+Øñ/-ùÃqÄä¶ºNˇ1’ô√≥•y(ˆÌ§Já—¬WdbÆ„ë‰Ò‰i?†\¶vu\7¯‚ßo˛Îˇ"ﬁ) îıWÒıOøêò™P;(ÃË.Ó2√}ÌõÒÓ[Ã∆T<3èxÈqO‹A÷HêÇB«Sl‡®ö’3ò√<îút&ÚÅbç2^ÃÏ+WØ<©üõí3e€ª&|°ôI5fÉ’ÁLı+jçIoÇ…∫¶≈]ÓÁ
+≥Wr&<nÇ	–l$‹ñ√˘ïöHí^©Í?˜DqÉ˙A±±wπ>Ö$ı-ÆaQãˇóø˜è‘#√ÊÇ{˘¢—JÌÒÕwhdü:@y9M∆ﬂË≠»àT≈xn¿®dÄ÷ªqr
+dƒ´b<±®≠È∑R#^√¬(⁄w¥$Ü9Íå˚3~•©Ä/v\¿ÆõÎSÕ©æÈ'ØÓYOÎﬂ¬ÌëÑ›ö≠ùi∫Ô¬Òﬂü·ÎKÖ<Eˆ≈ÙÜmÔ#Æ≠‚îﬁDüE’_ûX≤_Ú“o∏¯ˆœÿtïhvœ‡Q≈ØÊû s;qôDÃ≤â£•m˛¯6”Mﬂî∆ƒb|xH;~[%|ã^Ìí+ˇÇ,^À<ÁÎÖóW‰zE≤ØMÇ-â5 ‚ªˇ~øâ:˚™…ÉﬁL≈’sYä)I±•DÚ´W3|#µ|¬ÄÂ7ËòG™k∆Rwß‘:I≠iûÍ⁄Øùﬂ∫3õﬂ kY9 ¬∫√—]f±rêëoõ!>wùKZsÆÌ√’}˚rÜ«Ì˝ÓÜÆüÙ_¿/›v˜6,fπ%‚9zk—âLôaÈ¸¬7õ˚ﬁ∑OD8AáØ-ÙaJßÉƒ+BGkïD.˚MeB{\Ç[«ÔÂµcxô‹jÊSË´'vd˘‰k†‡6Ûh~¥ÿ;4»Ç˛”¡—a.6H¯û$= YYm‹íüˇ˙Ω);:?üó?M¥€Ñ›Ñ= —hó!É¬"ÔË…—=]vé
+µîx$_∂Y6+.»âõUNÉJ›Ãnç4ï=°:J‹6¨í¬“´‘t>ûπ1âH´$eû‘\∏B‚95?ﬂ-©.∆ò gU—"|e≤„ÍƒéÂ˛\\π?%‘~~zt“ˇMâ~è|ﬁ‡◊ˆ>rÉ˝£g˝√<…-◊øœ#	glÓŒ¥ñ©√D'é9…Ùﬁîq u5{b"…ø¿í≥.∞4Ï*Ö!w‰s9úFı\ê,¸._=”3⁄¿à;” \gÑKcjó]hHG¸ÿ\TóiÄ]2ˇæ`4ßƒ˚√É¸™˛≥À‰ü .$tº∞’+‹üÏıÍÂ{JÊ^˙ªd=Î3º1•Íı{ÁokHîˆnˆ∫agÃË˙$•w`ZÉæÏp‰-.M°Lƒ€9U¥óycq¸âœheÅJ˚.e:	Z≈s¯ô\ìˇ˙üƒéÈ¶Hè^}òwÉarÒrùØ>H–}ñ∏™j©h'±8∞Q‡ø~¢†äT¨zı¡£GD†lEkƒOﬂ¸˛¢î4¯ )Libà»≠òÚä¯y~±KxmKH8~ÎÒŸ∏˛‡°ìÛF‘∏QYœ≤r¬∑Õöüf^∑Oq’F≈5ÚŒΩNÚr–>|.$8øqÔêwüVJ:ﬂHıﬁŒœ’∏«‘Û4/x⁄ÔÚø-Û-˛ùÀ]≈kÊàà≈‚E…)"lÿ 6"√⁄„l∂ö\	≥?1Õ7hÃH»ñ\W›ÆÙE»5\Q≥≈k&ÑyÂÂÜ˝ˆdB.6[Î§—5L›wL…ïTCA.˜érI*Ö€Çâ®bùí°{Û=6]O¸‡◊el·^≈‹Ö©ö»∫I§¢` :ôb§o¢òõ+∫4èlí9ò<Bìõlr‘;ëbpdpG`∆¿aìFqÓ£óò>W23°L¬¿¨}¶Lyq’3˛	qıÓÕa∆¿ÿÉÍEê1œ√"ßÆ–IEÉ°¸‡ ª~ﬁ5ﬂ∫IUå∂$]e∞ôÖôÌŸ⁄Û €¿9K’í™•Ö6◊kÇçømY∆S€±Ã7¨˘r˝¥≈@‘e6ÖCj!õëÑõº{j;[^ÙG'º[&Hb˝√”ﬁIªÉ&∏2ﬁï´/¢.}a*—˝2!N=∏“Ïcı¸©´Î∂b°ÿÛY>◊.A˚’ î U_¡È˙Ár?©ﬂ[≥®.æˆìˆ…	o˙y˛8Ë˜O€.¶ä…ìKS˜ ﬁ˜$]@€Qb+Ú úøJ}≤ëƒí¨µX{äE˜a 9ÂMÂ4,œ≥ì.=ƒÍØTˆWû¸ˆW1˘≠5Qœ%U™¥êﬂ6==xE¬ÓÙêﬂ|;‘jsì
+°Ö	_ädk≠y àWËÆÉ◊)
+úîYAd”˙”#NFÒIoÕÃVÁP<∆⁄{è»FµöÊ«b·K:†Œ®5¶óçêÈIìl;ã∑⁄H©√Ì/x◊úÄ∏Ô 5ä5∆A;¬|yæ]⁄N{©9:¨√“∆Á4sN&L∫∞Lcìÿj4∑ê5¡§ê$	hOvjﬂ»,*ΩYËÆ‹≤ÒAÍQÏä◊@D¢¬¨t°Ò;Dç«èH…∑êDÕhƒFî˘Ë=@ô®È®»≥˘‚Ã	ˆò∫§ë¥€«ô…oLs\Åëx“§gP˚≥îTà«Mi|cÔ¨íØê3ÏÃ	Œo¶O∞N(—¯&sgÍ»ΩOÚ?K¸s;
+»˘$'‚∏ØÒ3 ÚR¿
+‰ycg°ı£ü¥∂πAòŒ\˚µ:qÕüÓˆ«KZJ‹ªËg˜V3@≠o¡¢G&∂5&≠¥Œ3â"…&l°>\yPÏv‡qòCœ±%,bï·J“J) ∆o5J:æ‚ÅnDèYé$LIÔ<•ò ñT◊¨hOÿ‡†ñ».YöΩZø¡` 2ˆxVßˆUfKXœﬁñ&,∏ØºÓ≤Î`ÁË¥wÿÎ
+√È~tµøy÷?lcùı˛˛ÈuûÙOè∏±Ω]:GÍ!V◊ÿ[•‘uL,‚ÿ5_>\F4b=îr√‹™O
+Ωe8s¡Œ⁄Œ¡ÏJ@,ñ†€%_Œ çæòB÷»∆˙˙ı ´·]Gñ˙÷l∆HAæ∫ÂR~*/cﬂÄ·íÁNæ¸„ı≥ç≠Õ≥WRâìüD,ƒ	<ÈYP]ã(Òﬂ@X¡mﬁâls`õûkÌ¶œ≈låÙïæbÛ3~2íŒ≤tg!q–UòÎ £¸HôãJ¬•èıénˇeW—LÛN6çH3ÿc©’“ëyá2z‰¶›mÕÃSã±≈/=éá<†≈Ÿã8:◊çbsÇ-…EU…™\z¸åá-DÇ0xÿE3îÇD9Pﬂq9<LAV≥ëjîº≠Nƒ0?öYªg'å≈°âÑó∫¥ùIFh)\ª%Ca9K34’$]Õ∏˘vål0+ƒ_k5VÿôPÖ5ß@¬êèKbeÀΩí`ﬂx≥Öπê—Ÿı˘Àø ~æz•‚âÔéì¶‹ﬁ
+Fõ30~∆c∑“Cæ|“‚†·pÈÒl4ﬂ—”~S4ö‰‡ÊÎÓÛ˝£lÁØ…&êñMÈEÂNÕ`õ(ÑÑQuË‰Ê{«’M≤±IQÊ5∫ò¬_∂WÂ√k(P…Yôã¢¿¡Õ*_à∞{3‰8î±Y´åƒ≥`H±ˇ.ò∑,ó…vnü˘yîÈ¡Iß±Ï
+aç<R\s¶u,'˛g£úŒ,å0ÿ£kCŒà¬N>y≈tc+ïf§Ìè˜0~ƒŒ@ΩøM‹`àA#ñ6·°zª@´˘#è#9âcÏNE.4€Âo†Ö°Iº§ßÈUG˙m,`‡hl<1â≈®æJ0â#º9bà⁄Ñ·{ì∆:("Î+´‰©ÓæÊ”uËkQ≠õ@o3´¸¢¡Œ9ÃnIcVÓ>Lôé⁄ﬂÜ}ìW»>sA˚àl√±eo¡∞Ej·%ÿk¶∏òG/ö0Ö}ÖôcÆ∆w≈Ü=ª˘ŒoÀ>∫˘ˆLÛB'±´Ä;6yTÂî)Aº$ÔπC`øqó,∆Á3lKΩÌPê^:p&%∑#=˜"≠õa48!÷è-√∞–ˇF∞†å√Òí˘BD7‹ŒÕ ÆÕõ£1¶VxZÚs"πE9∞’o´’oÔbXΩfS¨ú;?Tè˝Zy$ã%’±∂-p-ãŸ&Õê⁄x¨Ä¸T»Ö›"ﬁπQœ5ç¯R®Ü% ´˙}HQÇ¡nŒC”Y∂%-'^h≥ïâcª§wAıõÁ5›'.0®◊¿âOËp)
+840ÇÕÄ◊t
+/FÌëiY °]l„¥Jˆµ/]xÖØV5`Á&.„/=%OM +3$ÅÉπ≈`Àò°äÄ‡ /∑’Jêâ}Í∞K ˘0eùá1Î7ﬂå+)R±¶æ )à:g_2Ûé◊Ã”ã›‹Ö’T$zú‚qÃ|ÜÿP≥ÃroR‚Ê™¡ÊB òá@–·=Ÿ:»∫Á lÜ"¡åà∏ÍÅú†¸STn‡0Qﬁ=©†≠b¨.L˝Ê »Àº.ZàMmxÒõØ5xÕ ﬂ6doçœÕÈ*ŸZWW…√1à ^B;vøZﬂô‡°s◊q-3πS¯;á"à—JayXãsÏuã¸ÙÕ?¸´wŒ}(ä6AÅËßo˛Óøì‘OÜÄ˚¥ÀB‚•∏ó*ºVΩ›òx§â[ö0áY≈î:C;CVC…X™µvÆÒ≠¢Ç‚ÌêUqkíB\R@9s8Ö]Ú9˝
+V§)»6óz@6`R~ÁíËªbò„3+à° ≤1„©Ç+!≥4LÖl9 ÜqÇΩ}ò¿±]rtf37ù˙Rç'”FpxKxhkù® úÿ¡Öái ¬∞jL≤næÂrM®"P˛ ˇ‘·˚QZä6 “Äê·∑≠	≈4ì°7v+ö∞¿Ω#8Ç‚73πÜ√ˆ¿2«Jp"”∑∆1l∑fÈTœG∆]—ŸóÀõX˜EÂräÇ‰tl^xV∞w« 9Ò - ﬂ|ªå˜ˇ¯èøˇèˇÛwRmˆòp«˛˘∂•íπ›∏r],·ƒ,hõ⁄<-h[‰◊d˚^,hõ(∞_IÑ1€Y†›æ˝lk!.œC\>a
+”&µ¬‰¸œV(+,ƒaƒOTÕ´≥[◊›…≈O4ÁÊ[≈vè€j%eTH@Ê-—añøúÌn kCSºièˇqwrÏæŒ.<·3pÂ°çÎñœØÅ ;1- 3’Û®¡Rıµã™qéã⁄k¿1µ3ì◊0E≥IÄ5ô±≤ê:kHù1˘Ú–ef-ñ`&^Øó[(¬N±µw√•5îVÍíb0ä&4m>e àÆFËÙ™Ø‰PƒV_¶¢—ì	◊ÿÂœ• :Ú_õÂ„ûõé9¥Ë9Jñ<£ﬁão‡ªä_·ûpë Ú?®•å∞TyÓπ£°ÏOtﬁ≈QwPh∑›	7Ôyv<@Ï!GÒs‹*P~Ö‹ã-|Ç$pD¥öÖÊ#
+Ôúy©(ÿ(2√Ç_fØqüNôU#Y<¸lßöñB	Í›„îx∆◊z…$‘•A€(xk∫ëñ;xMîù~≥)¢∏£¢2Ö™Ã∫Cf	*ßÂrJcq"Äf6Ò:‹¿ôø ¿»;oæGÖ^XdtN$,6Åê&89Z«™¸±«;›é=,à¿>öÃòÕ˘‚RNÛ‚√üójπXBñkk\l
+È:Â¸N¿rﬂwôÆŒyê⁄⁄–@H—¶ƒÑïqÄºgå°X*0Á∂˛•´ÈÃZÖÎLWÕï’®| èﬁ¸Åësh—X©/|ÊRK¨ê∑ø0Ì_&vÌ÷Õ∑c%†™Ö‘°¢◊1à5q1?ÍWzM[S∆<M;‰◊‰·Ωò2∂v„û–fÿ¬ˇ;Öø=ˇ°p¢ﬁ∫=cg!üÕC>˚’u6s∆N(üE´D‡Â›ì–NAiâ
+3c–†›!˚ÒkpGh< 8æÀåDµ$BÅÓ2há]0C≥Ñ£^1ΩÖ1FaL∏b|ﬂøƒ9È7ﬂèîl^SÛ∏”DITà´1≠éòv»bÓËå‡¿RLF¡‘°∂–ØÎ[≈@ÃÛŒƒΩoyxòõudπàÏåZñò2Ù∆†à¥K^08 “¯Pw~˘…˙/@®jè©• í|o~˙)^;1_√˜çıı_Äº+¥´[]@⁄;åïÃ#á‹ÑbÔí∂∞(¬1&™Íqe»† Ë¢n≈Ù÷·„")∑—j¯¡-HDP]‘∆mxé+ƒ6Øl+í ]AøÖGÔg¬ﬂVOÊù3Y<\∞ƒy∞ƒSﬁY`,Òa»‚—ª«
+#Æ‘◊Ω∏ÖN44Äs|Ú¬2Äì∏ƒ<{ÕD≠˘sﬂEmÚÿ‘w∏“•√6ö»Tæ∫CÉ≈S”K54ıÇO9 RæÎHÏ<{˙˚ywS¬†ht5≠≥—Õ˜
+Ï ¬¨?~à6} q!DÖ•¿Ñƒç˙Bﬂ_xr‰Å]¢ÅôÏ{\—úpZã#PÉÙF-ŒW…ƒ’aK'Ããtjs_P¬˜Ä|€3s[¶Ìô·UÄ',ã_πs	≠Q´]eF|¬p§ÕºêV≈ã`àiå©¶
+IbD—à‹m{˛˛Z∂ÜyZ>&ø&ü‹ãÖa{7™<Ú8lTgÆ«≥ê.ﬂ∫i·„ÖıÓEúj^ §c›|ßjÔ§ë!"Y—óÉ˙	L-Ø8°6
+Rh√ø˘¥1å€?ë
+£·Í9Û»VneûÚ⁄ó$ÔïÔ–§kÿ"ﬁBÕ
+•;ac,Hƒ‰MBÛàÉ?à®i”·á%|≈°Ço¬∞‹ã,Ñ¨dn∑·¬âäX·e£°à€∆R"†(Ø˙©~î%Ü3`‰¬¡Õ˜ÿ8~ïúRõä¯† ç∞¬ÆgõË† ¥v,Œ©≤Ã’¡òâˆá/4ïa[t–  ƒå#K˛ÅvÜ©ÔB		d+ÖD‹Îƒ8Ø#by˘P:ÓZˇ4E¡M|±¶g
+B1ﬂS¬‡©oßÒÄu˚(ŸÒàπÂÊˆ›;•π‹'.7üÄ¿s Õ£Œ€y0πORô\L˙y˜¯[2QÜÎ@÷ÖÎµ1Ï.™~vúzÛ◊…£iÜçÅÑ ∆}2œù∑ıøg⁄ÿ ∆XRıÆ≈ﬁ˙AöÇEŒ›!‡Æ≠Èh0m¡qÖ"'òC5’ÊéÕŒE§îêE¬Ù Q‹$Oxçê´ìë¬√êÏ⁄nÜ&7`M8:Ú∫cåSÉ_π 2ı5v4d’db~Ê*rja‹g‹á‘ÊÂ`⁄Åf.‚a/®Ór;É°0›∑bªƒú8X≤ãﬁM‹‹n,≠†Ô,Ùy*ËüÇÇæ±~/˙OD¢ €ÿ¬{2—â…Ï0[…º}%˝”Ö¯2ÒÂ	µ:#j9[Û_>≈ó$å¥çõouPﬂA˘Â/˜¡s-?±96…û(ËÙ˜Ø{r <´ùπ~&sòNøè‡«õ,º˜ÓDó.sÑƒ1°xÖ≈+nDÀpà@ái¿ëx€Dt Á7 /Dï:aöó›I08)ö•Ä<¿Éñª1·ÚOÉe‹ì˝•{Û]4‰ƒf"Ïsmœ!äo‘`Be7HdM§ƒnlä|W±<Í'~Î( ò∫H˙∏û Ù´ÄT
+˛ºu»ËÇaÃÅa`7£¡6’±˘∏…7÷Cæë&K`ñÿ%^~WKEàöW^›'Œ˘Ã¯põê°5zAºV„—˘ΩâíP+<3‡G«qÌ‹*íUœâN1Á⁄ËŒ≥uº4/ÖÅGõ#]®¿ôHµ)˝ˆC•M—+ìøîJıÍ±îA,Ò-ëtEhêS’8`~U¶U“æ˘7”˚Ç…c—bµí‰¬“Qﬁπì°á  £XçÅ∂¨∞w	ä/it/V<KÆyÊá(íë˘ZÑõÄêàÒµ '¯|é@0w°è¸È‡Ë0bBΩ1≈N1'¬÷ˆv(GΩ¿0—˛˝’Õ.tÛ˘ÈÊdkuzœûüÙªÌÓΩ®Ëw·ê´§#òàﬂµ¯i˚œoø`Á¢bÁ\ÆsÄ¡π‰Pnlƒj$Çfß¿f<¯Ó…XaëN>Œô≈√ıÏxøn%
+ÂÌﬁ†ππÛp5:<ıb«<ô[ÖÔN∂z»p∏.5±@◊z7/3ÌejV˝˜éD‘(–z¢∏∞åébô·óW8£ØJ{	Î  B≈‚eLeÄ∫Á†“]“eÁö¡œÓ’l8“x@:G«´‰ÉÓ*˘ÒoˇÖÙûü¨Ê(≠Z÷·l¥˚@Ã≈Áö®ﬂdx∂ßxXºP›√ ék9∆≈´ÄDp,€%ß.Ÿ÷Œe<˛ –◊+‰í?¸•P]$ôP√¯`∆ÖF-`Ω^:õ4Ö iö^5~¨î0%A≠¸æÅû°]Ú¬e˙NIyrX0Ø˘+dÿ;«oJ´¸Î9¸1µDA∏˛nX7RQÿc<ßπÈc•ì‰VÚ¸1M"…ÌO∂JHÙPXz¸¥»˚Bœ
+Qxtÿ
+¶˝§øB”Ò1Ÿ\ﬂ|XV@ô€çÖùç‰Î˜?5Mgæ=IfèzÖ@ân$DÊeZñ.ÒVˇ˜;Ô‘$ªËÒ€f{.Ãvg-’S°÷-r]‡Kˇò˘”ﬁ⁄ÿƒ^9≠‘ﬂ”Ù8Ñ)ûg…uÛ€ßΩgG'7økRAÍäì0v`Çƒ'îΩeœ≤≤”rñﬁ∑.+ıÖﬁ∞È£•1≥óﬁ¡G34*ˆ=Ú:æÓíıUˇ–ÕËbD1Õa±g6¯3ôè∞KÕIô£ô=Iÿ∑üÛ€¡É≠çù¨gí]zÇfF(Á?$¢—R⁄>§ûfÔ∞”~“˚Mª{Ñq–Ît˙7_"9$«Ω¡i˚Êø¡—˛ö>ÔΩhGé;ìÄ§v
+÷©yC◊¶eæ≈øS{¸¯ÑﬂiõƒT±ÌtU,î7π*∂„∑ã“áôƒ$øyOB1§j\§•'öıdËc˘Í·ﬁ±Ó⁄ÕR _b
+◊6®[€≥ä\æˆïZ®&Vﬁü|HÓô"Q∆&_◊*0Ñt8àÂG^Ÿôd]˜hôp;∂ÆU¢â“.ìXQÿ’†–À÷ÛÒF¢¢&<˛?O=…g©Ÿ@˝÷¢ìrÕ≤È∏5’;òcLÄΩ˘7,d,$k^ÚµÕ´ga<◊J.ØN]Y¥wv@é*“M˘ )—ÒQæ€„lßG MêöÅ◊ZßÙ¨±,X∆rÅæÛ’ìKnéòLAÊåËÜæ—$“¿7ﬁ+.?…É´ﬁØD_@p9Ô%
+≈êœ»ÚlC¥l+‰vJ∑4è÷Ÿ„‚Ÿ∞â_ì/Û«∏˛"ÔP
+§üßpÃ:ö∞ ]s=¸»ï†äªGﬁ58sLfÍœ†˝◊êi:>ÿMË'ú≈ïü0˙Ã*Cr@ﬁI„ ﬂ⁄¡-,£÷Ä_ÈÃ:#ÚQœ"W±"≥
+Çõ“Ú^ÒÓæ^©ÖE™e1Ú$"‘ ]∞å; Ç}µaÄ¸∫ÚÀ¢GŸ[∏wΩ±º,{{ƒKs‹¢ƒCx˚)–Ç∆2Ô≠ ? $çÂ?>ˇÙ„≠çá“èÖít„Â´‚Á˙v[U=‡òÇöEu$∞«rYÓ√π˝[3]daeˇ‚C∏(x›.o%€|πﬁ˙Ùìò–áBHårÖ†sÇ Eå∫ £“ª7ü˜=Ê´€Iµ¬¶°Ç&(¶=≤4„Ms=õ»
+Îôbz¯˙h~{≥ÚpmÍ°¥ûÉ©˘∏\l»‘	£Z}ˇ¥∑ﬂ÷É °ﬁ¸Õ~–ÄÇxp‹>iüˆ_p≈ÒE˚§ﬂ™#|{÷ú≤%◊+{L-«€>Ê;çúÄﬁ=5˚√s§™<qä+ohQûm÷tÃÊ äeé}´>6W&t°—àñ˘‡’åú^ú{yO&|¬	≈ÛRœë®ãÓ&U·§€/≤·˚€¬v¿˘npπ6øEæÀΩËUotñıﬁ⁄ê{vî&÷4`Ö<qo¥]Œö”$7KŸ˝ÒØFso∆´¥Eà
+™]^Ô0–u∑kXÍH©÷≥Q”0y∂rÌfc@YpÑ^®.°¢]ØàôR]ø8z¥2QÓ‰[Eâ8-M%¯?¥Ÿÿ!vº~›DkQ¯uK¢%uç±1·≥±æJÆ¥∆t“hh‚.¨‰°ÏeŸ#√Z&Øº[+ü ∑J…üë≥˙zö†ü’ ‹„tÖR>!˛J5ªo(‹ëb˘ﬁ2m∆·m«á¡‡ f '$~ÿ^/ñÍπ\üPâw2rb≥ƒ’‰¢âÚÖˇ‚ÜÔ©‘4›ıÅUY)‚ N%Å“ó∞=.=ûÖ∂RêÕ–®ò§∂âTh=ùc5+‚Dˆ*Bﬂ¸˘‰˘NCcî1∏oK
+¯“¿/Ÿ¢~víË›2Û Ù…¯Øfwﬁ~Ô‘¬Ùyc¯|íP?Q˘D6Ô‹‘5ﬂ&Ì-˛m2±Q¡ ä◊>Ö}∏€.‰%^òDœ!õEõsûKz'a§ñvAD˙çÓfÜêàq7q‹¡ÜbÂÀˆP…i9Ê>(∞Å »tMªŸ,Ø\%Âúö=U¿Ï¥•É‘ràAˆÀÅi%bf\æé¨›k÷5ﬂÂœ√É∫ícd´Í>ÕägEMÈEp⁄∆hÀõ?Ñ˛2¯æè~¥£√v7€Qvï£ﬂ|ñ)â†«Ó/é˜èN⁄›£Tµ¢∫ZªÍw◊û?âªfK;6ØbÅ+#:,ß˜Ï§78ê5O,ÂºàzD\
+uÎa®nëŸïWPárc“c/w∏˙U§5ÕKµ©‰R‰+Häoπ^1äô^ÑbÚ÷%IÃç™[òÄ‚˘÷DB:ö8C´Vã]Nòa3s%˜9ÊÍaäVvàI«4»k n÷ó~àV‹€X¸‚≈Ï´P≈´1ßh’HÓ$Wc‡:–_	ì+5ëhÊ à<"‚¡ˇ⁄X˚OçóÈßZo˛•ªµy~˛óÆ˙…ñ_‘3˛Âúˇ¢û√˚’G+ü5Z≠<X+∞S˙S™Ïú∫∫”CS*Ã,Vô¯˜Â∆´œZÿÿΩ±B~˚[≤¸”7_ˇŒà¯r„∞Õ3„n∆∆o„ä?~Y$~xG˚;åú∞√™oÖGë ·ﬁ°pï“¬q˛¯ñY¿ﬂ∆äøº9ÛW…˝‘l·2Äï}¿ó&˘:Ó˛«>kqÎ6ÓOÙà‰°DMÎ·àJpM~4öGF‡_aM∂;ƒ∫eæ*œok*_c˜p5‹ˆÒò‹úv‘‹æØŸxƒC∑¬?5-b>◊ä‰kvÔ(êUîWïrÍa<?8˛¬—,Ê∏ñ!ë#aù¿∑P‡óëˇ3eÉhåAV\ŒFBEWg¨¶€≥FyŒ’Aø¥òéAå‡0Á€>“Tï¯d≈«v¶:è·≥Ô≥sÁWöÍåÄ¶lO.óW#◊;¢Úx ÉπﬁÒë“ﬂPZ3z∆0T%Zj].1•º°XX~@"ëÕAë≥
+…7ëWéìÉlA6e)⁄xHlKy„:.µ|2À«º˙≥‚4yvÇfƒ"Òb<ˆ%#‡ÖP›ytÖ(x-ü¿≤å£ƒ•õrÙ•«W>ñ6÷xÛÀ•3E∑I.4√Ê‰ßAàÕ+˜ôÚ⁄ß5#Ç√œ’U˜EÕÑà'ø‰RØxG¡ˆñ7yDÑáR8ö~züƒÕ-ë¯îD—}úúKÒôµ4¶}ñÇ
+/{ÂñŒº$]ê@ä‰√ë‚üD,∆‰4”PãG]r∏§i~"I0Lçƒ	c{Ç‡Å0 (¢“c|S\à;¯Àº∑£9¿˙óz"'=ƒy˘1 ¿÷Œ≥ô0≤VJèî	_ã~dR≠≈E/Ë»íNã-™’ 5LΩ´8ê±‚ˇ∂@ìﬁ%Bˆ?ß∫ÕJ@oiÿ›∫Cÿı 78™HûÜ≠a˚EØ2OT[ë∏÷ålãå ≥,å~$…Ç ﬁD˜KOª†‹9	8¯º-zÍ[ÈCê\\∑LM}–ªuzzjQ{t_Unÿrí∫b<ÉtF⁄ƒÆ®*Ê:ªä“6Z≤¬Uä∞Õ≠ëpY"†"≤|î∂§Oï€0`äJ4_3tÕ`Õ,œu4‡&¶Kx$¸ÏXàè(êëHg¬#ìt√»-êÛS:Ã2˚«ÖÛRxUn˜Ôô@ü∞1lvà\”ßñ9.ñ+Ü+“Ñ⁄ìFΩ«: XÑDs≥•=G*SvoâPˇEh›*ç.£ö≠»J»H~üòñºX#OMk'[öIµ*xç≠c;+-L_E,¬Ú*˜÷‚(!Hîè1µ¡§\A—„!	@ª¬–(ÙBD?û–Æ™<;5ã±Ll0<‘7&ÆSbJ	≠ˇë¶˛∑@5|≠“îiE‰«†Õß¶‚ µv∆Sÿà'e=Ú£≈ ª’jïYñsÂÒ%—Û,C?ÅvY ºòﬁ≠¡ZÔçÿ‚ìU•Œ9l=ëkaÓûEä[ßf\Ã¬.zé∞k∫1√∫rÎ¶¸&ñ!öY™ÕÈCôsç´&$ëíHtàÑŒHC‹ òH⁄ò…'¡‡´€·UùSﬁdD¬›Ø∫GŸ∞gêt;ä¸™ÍäiéZ*¬QÔDÃ∏˝c€[C∂+)bî∞˝ﬁã9≠åê4¬Ì]jî·.Ã∏ã~nÉ≥«‹
+qöØR{¯Bufp˘N¶“óç—|ÌπÿeJ¿˛léZ59=fù(mîπ[ä2I⁄^§n+  Î‹…UÎ…¸=%x≤DOˆOO⁄›å™:¡ã¯…w2~2B-*ÜPÌ∞ÓæHèƒ˛iÜbéAîıÉ(Ωç|Oc(ˇ·_ΩJ¯„ÁC)ŒdBy∑!îﬁÆ/"(>ã Ee©)î·gAπà†,æ{Aπà†Ã{Aπà†LiAπà†\DP."(îã Ee÷gA)è ã EÂ"Ç≤É‰Wx˝I[U#îx∫ëüEàdÍg")˝YÑH.B$!íã…ôœ"Dr"ôÒYÑH~!í9ﬁ~àdÈÛË	h!~Œx{¬ˆIÁÛ˛/¶2kŒ{®º√p bœˆ;nôjCèt|b¯ç≠Ô‰Ô@q»dâ~wÎhÏŸÿ9jùd∂sÛ≠AT@ÉmLÊ…S–5Lõ`∑d¨°Àõﬁô<.äY‘ é©¬E®÷ÿº–∆ö(‰?Çõo~∞4≈ƒûzUD/„‹6∂u£òãöaòoÁQ¢áë˜Pæ	 ∑˚¥π±ôtùœpãŸ\«sõz‡Á–$≥â»‡4Í|¢>‰¿d—¯Ÿ‰Z’OßH∞™<[©ÒÉ™4÷º–Œì,¬‰=µ—ã.cıÊ/&åÿ¸°Î¸¿é$!]bx≥ªîmñ Å¥]Ø6WBË/N2∂&?¶)ú≤âÜ/¨…;ì2f∆º†¶Dªî‡ç◊>Yè∂z¡¯sÑÆ»ØbûbSE¶¨
+#ÂÏg∞Jx'∞íq™ÿ~ê”PÅ$±æ[)=¿“z$lÙH»ı˙pÿ –R–ÎRO;(Év'ºnMW~óŸÒ∑$ÄKNê ¬BÀ˝%'OPfÉªADi1Uó‚Ïú¬ã0©rﬁ7áøø$>ïÙaÎjÔ›ÉÃQª]Ωb/÷X:íµ2¡?é¥~7˝\´ycï∞~ï∑|…Gâæï`ˇ1Y≥“\H9RŒ§tW/‹ÎÙJ®Ï\34ÏWçJûîŸ_≤Ê€%!RDPR©<@Ê≥˘m{“ÓõxÃ≠‘«“&í∂»¡Õ◊›Á˚Gª§stxzr¥èÈ⁄«'Ω¡Û„ÁΩÃ>7W¢üœÅ©∫∫ó⁄8±òÌN\§
+vf”Ωpë©ØÜr—“òè⁄åòd©éy\ÊÑ*ö3›%Î´˛Hê·H:w∆ûŸ‡œd>¬.1®bféfˆ$!÷·s™kQ¸lmÏd=ìﬂ´àºÂ9ÿi˚ê$<øÏ∞”~“˚MªÀŸ∞s∂±ÖÉ&áGß˝ß˝N{9ı0EŒΩ?8>Ùyﬂ€,…8ø´í=ﬁÂ[Ê[¸ª0m;Eóï)∏ì0EÔÑ]î3%è|Òpo¥5ë5Œ»hö´ò˚c:ö•ËŸvè®7<üÊu`¡Ï;Ë5«d!,l´hî<≤¿®9∆–—VŒ~ï∞ÁgòÄ≤ 5P‚∏6qÃ	„`ÌÊï€v6SÅôΩJæt56V|Vcª¯'ô
+ÛøVVâ≠a5;≤ÉFΩ&Ø∞tdZñ	7^h¯à”nöXÊî)äÜÖÿ%≈>±xÔ–t®∞2g[+sÕ˘VdI:otÌŒ9çBπFVö	dã}â†sƒ˘\S8±ed¨Ÿ6¸%◊O›Î±”´P`n•µA˜–<k;rÖñ¢úFÍK5¥∞•°Z‘∆Ú≥ôFôÎiÚzötü°MπõªnïöÏ≤-ñ\≤%Ë' Dﬂ√¬%·pS¶cju|ƒ»EPÔRlb∑ÂMóﬂ≥÷@≈¶ò≈˝ÕÚê˜⁄ÎÉçV{É^∞!∞ã¨U≥'&”Öôç
+π$˚	C¨"ìÓ´ÌWÛ◊üæ˘˝Ô…a|S⁄(¢Q˚é Ôßo˛œ…<—M†+hÇìÄ5˛
+bÕVb†Â|ª®]wa™Q1EùØÍ€mU}‚™CÊÄLı£	3ÖvÖ∏>K7C7bõy.eÔ⁄ÿÉ¥˘rΩıÈ'ØíAw1™ÎjúFx……õœ˚#u;IÇõmíÃ£⁄'´Üu≥Å+)|}Ù!øÅΩŸi§ 1 ’å
+J ìı{¶xô'JºÌìì6J„áÌΩgm!ê£∆ÂEvdó≈íï%“£'Ävc¯DX+„≤âa√ƒV@Ä‘œ®≈CV3•é´óŸ~r¢©ªAÉ◊UµŒòb)«k–W	ày†˝
+ Ñ9´D¡6ªªD=L˙   ˇˇÏ}]o‰»uˆ_©ïe´ÂïZ_£ÒXòë—#ıÃ*—W‘⁄uú¡‡v7%q∂ªŸKvœH€ê\ƒ@._¨_08õã≈^…E‡ÀËü¯ƒ?·=ßäEVÒ´N±[≥;vG¢»b±XuÍ|<Á9∞í‚ÿ˙ıíÈyÅ€Ò˚†¬ƒŒ(;¡+‡§◊®≠≠≥7•1ÓBkË_r›2Í¬#	:'(± c[¸n8)U<~⁄é”Îà€lüá–?∏Rû∂„˜JÅíí}&ÅN¸®œƒƒÁºÒãë”6‡uÕ©”é®|‡é∫W ‡#…n¯«GÍ•∂óé7êuÅy#›‚&77∑àgïª‚Ë~¿Ïé\}ªöxs∞äˆï¡®j— ∏ÂÓ¨r]MyñRŸ\«^~7£-£-gdtºÈ‰l7Î´ä›mÆ//î“ƒgx5mÉÊª“`ÂdøçÆ(tπÇj¿S…5S—Ø)¥H>}π £¯Â\ ∞OêN
+e !q:ªä¨∫tJ3Ò÷Ñâ∑ö¶úüƒKˇÍW€ÃZM—wç˜*=-rÜﬂÏœM^Ÿ‰nß†¡©kr2ÇKã`•&≈A‘c_€“}≥º.zI-ÚIV‰∆•ÿK¶√t≈”?íwﬁ+y'¢ªâ;—â;•ØŒœ¯#mÆ|lfFÕπ©“=%¢áËuµÒ=¢gﬁ˘8ÄÈ3éŒÃ#H N
+ÑSüÿ&Î å∑x*Tj}.`XzYßèIx∫è/Nﬂ<.;ù€>ÙŸ¢Äì¿°¢70%ê√8aÓÚÉ∑≥2Ã≈QlûóY›r#zõ™µﬁR˙ö)öjﬁw◊	XﬂÉ%Î¡cHØ8h°ScD‘úuÃ∑⁄ZÂ&çÿ˙àYP¬V¡PÑﬂç-ïzÙ;î¢ Ñëk6¶,¨ﬂÃæÆ†=ÊçÒ*qhÙ(ô6ΩuÇê2%ôz/}ÆË≈›éOQ€vFúW∂¥-Dúˆ+…ﬂŸOŸL›-∂J}Ç”sÉ—ÈÃEL:N∫ö:#˝d’»{ ÿ 
+kπhL`»Æÿ¿Ô∑≥µ¢”ßˇñyéÂ”]≈Ò7ˇ/¢8Ü®MHéSÔèHù°çˇ±O”iƒÆ∂¡≤ﬂú˘buà•˚Œù@7ê¡˜Ú¬¡ç–Ï¬âÏ2âg£≤b(˝é=&>ª˘So‰ıA°Ÿ`}t;yd6D«Öª≈Î8=Ò
+∞Ã1‘t :MÈlB‹q]A¨≠»mfΩ–ΩóNÄ˚2≤B+-É-Ä2`˚Yj°zâJG˚|•94:ß·R„àæÅÙwŒ‹|Ã0ë<>î\–ÈM:◊Ω@lwÙFUÆ∏ıL4û0ﬁ´%„∫H ø’GØ8~∑Ayñ;JQrÑíà ©≈¢±ââÑ6Æô€3GåN4´é)9≈%≠»Q“¬óST•åU2±∑è>°g£åg∞‡˚ ø~Ûøˇ˝ÿH˘ôÖbOtrƒò±/˝˚yÇt{§DâõÕ"ùär+}Ûk÷¿_ÃŒ¬k¬Ç%s®Gj+·∫»ﬂ	ìÀYöxY=EnìîkW‚ 8sXz –Ãáa%⁄˘I¥‡ =ûÚ 2¡aAò¶•d $ONà¨µXÙ¬Êß 7/Úgó÷zN∆FìÊ0û∏x¿mr#lÜÇ>¥Q´õt⁄pÕ1ñ–á_lZ>”îz!Mı4ãtÏ'+@W‰«c¢ãÈWëMÈÑ(%¸3rÇÙ´^K í6ƒ-vDhÚ€iìá
+Ã£¬êy‚T-1 Üô‡#/‡XùâÆp^ˇç	‹ﬂ∆}ü‡'™ÿvuÍ°3c‚1—µo:£m·,Oà÷≈Ú*#Tó˙` ≠%W∆öæ.ähU‚Zñã‚/øˇÌ1|˚Æ◊5[ã ã[Nj≤£Ib›˝◊P∞s˜ÛA˛¸ªGMÛ~lêXùQ}‰ø.›nmuÒ˙«„=*ga„◊b›nfLŒi.P7'UÃ¬ª‡qV|ˆﬂ;"Á[™¬¡µ\±q±+÷vÇiï]-Ïi≥ªX®ŒmêHúŸ4“œ¶÷wìm_…‡ı¯¿ CH/Rv¸*äm&‡*¢ÇSV<…{ü…E|œOR∂=BÊ'™?ékC§fkÄxØ-∏·ÚŒ—¬¢µ˛^>¥èì°]ÂC€ug˚ÄX›Q÷˘IÏeúŸﬁ°Æ&Ú¶"VkÕ{≤™o™i√π )≤≥mJíÙFsàC…n{/jìÊõÂJ™[‘¿õ˘…Å3∫®ÉåØ¡&øÑQÿﬂﬂÿµ[ú›∂πƒ\([lˇ9èÊÏZVﬂÖ¯*⁄' rbœO4_Õk!ãbS•iM)yÀêQê^HaP∫πÈ’ª˘Æô∂Jóƒàâå∞4R£XzjjÊL√QKwÒ„ì£_…d…›&kº<:mÏ5Oèÿﬁ·isÔ%¸‹¨∫π£{o#«˚£çb≤ü)Œ≠líø≈)l´ø˜z=ax“eëÄÔi’mÚxFÙ≤8Ùˆ∑*Ê[mòìòƒA¬ä„Èﬂ9CÌc…ƒÉ9+ñ+zJs∆ÜJgˆ‡!‹ﬁ:d!¶+ÿó8æ8±Ió&U45†Áèé8kN#	ÓZKäóh#ˆi\v=◊È¢°å{.	ªRÒ◊È√Ê‡úªÜ&›Ìtõ¶ƒ—¡q„$ ˘lØuzÛÕ…ﬁNÉÏÓ—Î»XµÑØm B2g±uÈò≤§ÔÈ∑∏î'óXBpn[	˙ü∏ú»ˆ€ﬁ-8’ƒ1KVïq‘°≤ÙJÛ(Ç0î¯>vﬁÂúƒﬂ\à∏ñèñÒπ˜„‚ç‰m,9.Í∞¿qH÷7ßseSô±Ÿ¿ª≈fñ[≤ìœÿì):YûlõØÿ€Ã&ºYD^dô‹ú>l¥tq˜‘ÏuŒn±y<ñZﬂ∏ÒÀ¿å-æ®ÜW¿«∫˛Ò¢eÁ¨„A˙»«ﬁrtßú§&›∫ΩuNÍ√æçXªr˙n
+åµ¯˛ Ïﬁ–é$øc]ÀÔ`'M–öáª»‡“ÿcµÁç˛ÿ<dòœÿl5[ãV©j“‰ùÊI^n?	$mMmîe~ò–∆Ωõ+0a
+,ıu3H3#<^fØÍÆÆ«`©<6'îôó≈‰∞À~	˚È øö´€üª˙%Ü~†ì◊ÄÙﬁë—`SF	1o¡»R#é(eÒ°ò*›ø˘v‰uÁ˙∞œÏ¯0—XÒ%¥	˚ã‘61¥*«ñÚ7Î ±£¬úÕ—ôß@√*Èª˘œ°h‰
+.‚D6m¯‰e¨⁄|LÊãÒ˚õM[Ô\˘u#B¡w0ÅJ X1∫'ƒö{	@Ë.D\¨áÜ˙èêÈÔŒ·q(o„¨¿swm˝ 7Ë0’ÔDt†∆ÕG¥vﬂÎ{≠Á°›ÖD†nM≤ŒºA∑÷∆7ÛBŸßXo+„∏ìfà1˚ñp÷v≤åµÂL¥‚}ìÑK+µ—G-dDªm÷¿±Rÿò^fîÄÎL≈™+ﬂœ¬*∂@yE›´ÄÌ™î*òfPobò¿“eÔﬂ°\:—◊∏ç?Ü‰ôñÑ∂ g·Ÿ)¢`†ÈÔZ7«…_∆¢“ßÖ·QA∞D _¢„>1ÊÍ¥‘h5u1dR4è•ÆrÛªD9·¨(VÙ÷≈Ú/Tı˚ïsuß®tˇÒ‹ˆKÆê…ó‹≤\Ë˘Ò~~<+´ØœO‰n?ì πç‹±ˇ\fC¸_Å/w /¶NF%Xìr
+Êõ 3˘pŸ)ìgô‹ﬂg≥6wœbçƒ#˜$ÒD†7πy/≈öÌRíkœq˝>CNP»ÉñBE¶W"|ÌB™3,FZ àCc7õ!Àu¨=¯-bÜ—µâ_∞ÿ|Ôi¿úx]Ò@dcü€—í¬ìl /Ãñe˚Añ‚3:Î6∂XkÔ‡Û˝∆Ó—IÜ5ªˆÀœßÀ{/Xkßyÿ8Ÿ;≤t’%4c\?,ØÊπ≤"Ω·Öz.≤Îé8a.B=˙Ø√gEAQˆ∞ˇ,ŒÅ˚ûÒú€¬œ¢Y™øBæÅgxo^‚¨i<Cºô[⁄…›¸W”≠W}òægﬁ%‹ˆ&÷/Òô◊ÀÛìH|kÕ ÷ÎCß€B3Ø∂Rk‰’õB˚X<Üèﬂﬁ ù3≤ó\í \P8·§õbdÚA»î\Òl^Òix¸‰öq–RD#VyC_˛ùÊ“ƒpÒ xÌÄ7ﬁÖoöjÔÃÌ\8‹T,m(rƒ]≈¢w–jù€Õ·/=¯fÚ£î,ÂÎ≈‚1‹Ó∏„÷j·∏øƒÑ˚~Ñ/W’AJ†˜c(>û[]\Çˇﬂ5°dò”V–dNoiﬂ[˚¨Uæ‘"Ò%/ƒSÔ'aõ«ª≈Z7éA‰J:≈À5ﬂí÷µ∂“µv]I¥/ÔV7N‰ÃX∞!r…JjDÛZ,ä#∑€ËbKËiEˆBD“@_kGÌ∑n'™˛÷b˘ò\.‚Ëã^Ω÷Ü[∂≥ÑïÍÂ/ÍÄ”Íÿóı5î›Lff|?-|-√l˛[^ÜπÂºÉŸÉ…œ∂È\÷Vó‘…ºúﬂ√§€?ÊÙJ≥ˇG¶+ E	H¡„å∆ÈMZØqÿ‹WvbÑËùb4N&'Pu8]Ñá,è¸Â6(á`M*∏wû£¸óH%]ü%æµûÎ0Y`f/d⁄Ê+„Ö}§0–”»vfÁ%Ñ“—≤RgÕUú–≥V	®Ò&Ë%µH=ö2∏ñ0“Œ˝Ú¬-ÔùÕq ü—)B7Jdçwä]££ôcáÛëßΩÔ∆WÆÑ%Ààô,‚.¿<íëÁˆaè≈»œ)ÒúyŒ[óùyâï L3˛jÃüM≈ ”UD≥ﬁŒ§œ≤°µr∂…⁄ƒé¿#U¯Lê|F•œtV’í¥iC,(óÿv™ú6ÛGƒ∫eGÌ@øƒËp»´Ò´Zp£ïá49¯·aÛÑ°Ω∏äàπ{!Ù¸Êõ÷ÈﬁéiÛ*√YlÊ¯†
+ÕÂá„˙›§íè±åOºïyÉÇ-´l÷ûR«c2ô
+”n≥.\ò„ﬁHË≠X0FôT«HéÄ,¨+T‹<)R(9…Øôñ2Ó'’ª⁄Ú`†GÅ?8WüÖΩz„\∫|ÛVóê_ˆ÷‚yo±ãÑàÛ+∫∂–ø˚∫˜&ﬁ}x\Ÿv⁄a≠®±≈‚÷,‚W|\∑˘V65‰XáXác‡7ﬂrNM6‰|àÃ®ä˘Ö:˙‹vCTA‚9
+:Û&ÍLm>sq	≤k´<¶+}7\§Ï≥¯‚î/o&ëå€£N§?;–ëS´ à˙P8ã~pcmû≥∆VöﬁC≤îl !Jõa÷Fá@{Á4HY>G97
+”sOÿìû⁄&Ï©}eqyåaØTÃ2±ÊßU,)|±¸ÑΩ_^™‹;HP]©±{˘äZ(%≤∫n˝;&õ+|≈\–›|P
+îî®ü6N˛™y⁄¿Zîlßq⁄|ytrÛ/Ü9Pëz|B)ÿ^âÆõh⁄¶XºÛÑZAw€≤-˚Ã¡`À¿ÁªàJ|ª<!D„„ÊèõÀ#Tü6Ó8DWqùö	≥)€ÂÌ∞.Á.)óSë –Æÿ3ñÁ÷}ÖïT8#Ån8„•ïL≈ëÕ>UJ‡¥b	T—íÌR¨‰&≈>FŒ9›B≤Ä⁄¶£Où§ßÛâ¡3Z9ÒFXcEŒãÌIÇï≠@[1]¶|!ú© TdÒrº∏Yàx;}‚O≥≥}È€ V≥ô"˜FU‰kÉ=‡œÈú∞zΩéø-1!–∂ˇ£"›Ÿ2mvökõ|≠¥Øn=Ú’1ù6*C%ïüıòS5T%ú ¨ú∆ÆúArÿLˆÂ˘Õ’:ì≈∂cà˙‡Á—ß≥ûG©Ã¶Ç*∑6°ô8Ø>˝8ØåÛjmı„ƒ‚á›ƒÇaªÌôU©úRø«ÎÄZÈµÁú„i~“&¿˘ã1?ŸWæÔÃBs‰å¥[É3º¿ıbÕåf|¥%)GN˜æh®å#ª`ñÔÔ7vV FY∑‘&œx∂ï‚ Å≥¬OÍƒ›wï∏ßQAÿ¬j ™ÕaÇ:®µgì‘\™Áô$¨Å˝Ú¸†¥öä	p`ü‚"\q	 ÛΩﬁ∫ù1)|g2Z™πïL5‡V”R9¶‡‰µ‘Æ2Å
+t	ëã 8·$∫àômÍ…aÚô„≤&o–∏¥ :
+Î§+_EyÖ‹◊§†√˝πtnÀùSö«9cGNU'ét‡Ëﬂﬁ2AáövZQ_e_`ú∏5”ƒHõé™˘é)«ÒÜïGR^U·ªJñ¢ °cJ≈TåÅ¸¨ÃÍ©òy£cÊ˚,ûI|°⁄PLOëßR--˘πTn.Ià9ôR¨XÚœ	£U>a¢≈Û9∑hƒ™t´ƒƒŸoìØ•»ÜKôÜÌæ∫%ã∞ôT◊ö|-ıyèbŒ«’¯À≤$cv‘aHõiuC8∫Í ÛûV§@∂bßüéæ3ó]/Os‰Åo{2a∆Ãj˜o√”‹MT‹¿}Á$ﬁ[ûèòw}¬-ûΩ-œËGÉˇguvpÛÕÓÁ˚G[Ï@∆‹üùú‰ÉN'¢d¸Åﬂ˜¢§'Å¨≠{ÖÛ<˜mpüÎÛó£∂Ú]o
+∫?t:ﬁËjã≠.1¯ˇZ!∫B|ﬂ≥∆Ô)º≈ΩÙF9œX.~H1˙⁄f—=Âô.Lly„ê?%[6wœõáÿa¯à-I[˝+.>h≤ø>.¶ãù∆‰+ø7Ï' b¯Ÿà!~ƒ(,qõÿr\πŒ‡Î)w–l–aª≥vŒú:¡y∫l{EﬂÃÅãËEÃÚpDÖƒŸ‡åŸ(û<Áµ¸:_†8˜`˘ùÅŸŒ¡ñ~˚≠+òî1Ëx.¨téhÂ©ß!sˆÕ	óò3ÙÃ˚Hÿ÷8ıYÉ·∑#¬›:Â∞ì}céƒ‘ñÈ;=ã Ú≈5Âs©Ñ®›
+q^~µZˇ˘mú3≈Á5ä]VŸ»aA €G<-ßD.à´JîÈD	Ÿ,°îŒ2§E(\…À#xˆKô‰,/_àâp¯™(ô$ÂañÚIƒakNVÆªf8r∫7ﬂÖ»≤ó=øÕãQkFHàNC;õKóí´Ùl∫\µµáâ©)iQL÷-‰«ƒ9Hl˛„a∆Áp≈Y3È∂#‹5ÆiÈ‹ΩÇ¥ÍÉÛ£s€G±t≤¸∞&j
+}/æv¥Y5d÷¯?∏/¶˙ËÊ”ìBfë;ùŒ;Á;¸à9„ÁuY˛…yÁvìÙÒ*f‘lg[È"∂ÕKé∏Ü“HÒg*»-_døOÒŒ?åÈ)=«(b yxÉÆwÓœ|ôU≈îy∆ŒÎ®“Ì@ˆ[PíŸ$$¶héœ∂Ú"pøªÉŒUDô2_î¡1Ö£n¸î	Xsn38JW¬ä¨ñ~gÎ˛‘	ù$Ô9NiÍ:S-µí?ñÈG®µö/?ﬂãJ'ÅyJq6fÕ¥“X¶öß≥ÖîEBÌ.¥ =7ﬂÉYpˇ•Àj'rì{Ã>¬}/îô∏Bºb≤<ë?∏hÅìRÍ!N•4ê9çœn†Oc3Âù…s™f0>‘g¿ÜI] P>&¯.H˘7õ)IpWÇ»¿ÅŸÇÂõ«áı·S(ÙfBtJç*4Œ˚ŒÂÚ˚ÂWÎODÂÕœúØ·FØÉ:˝\bmFi<òÁ”ıÇHòdò√œsò˙~ÎêS$!=ayT˜~¥–4¥≥◊îsVºÈBèZQœ—Zr*$≠Gí÷˛ävâFÖDyä"é
+ÎIcWµñ∑ıß≥ì8XR∏3:i/¯o«)∞6¯ÒéE.2ÿ]òƒ^/‰ﬂ±îÙ´†ë«Œa|/"uá_©MÅñ◊o&'√W¸ÉRÛ¿íwÑfÃØ®<ù¯≤ûx]ßÀû;›sÍÄ„=£+ë2}2á]ùﬁ»Ÿb÷s⁄noã-$èm¿_ÿ_~ˇ€ˇZXÇıni’¨÷ ´Y≠Ø.Ä‚j|8 ŸÇß‡ü‡ÒøˇV}ºRÇjçRßäÿè∂Û∂†œ·/ÿãˇP{ë¬ìX1StÒZÃ?˘9e"°>!oyîHs,±ÌÒ“∏∞ëÑÓ˘Õüoì°	∏õiµtaäŒ%™ÍC1Õã<Ωõ3-El_S©˛ä-ßÃSR3bt>ÛŒ/z<÷ç‘5Ê»•Æiˆ©≤œèYsSë—ãÑµö7tÍºK9ﬁâDÖ(Rπ<˜B◊8¨p ’0ëπï‚qLÂQ§÷Sj|SDk∆ä\ÃÖó‰cCD™éÏ»uzÍ∞ ﬂ)≤xe+^e≥Ú´¥{cW}˘˚tØ"[1ø lãƒ@¿ÌÊPá^9Y˜ﬁ…“…z$J„9YQô<´·ò˙⁄†˙êòõ∞¢+lX2ø∑RhÖ\gkßB5Ô¥“M
+0∑Ú3sπõ$‚h¡%≈'ØêsïFÃ`ÉÏ’≥MÄ6@πK·â?hn[TÖZ=yò“‹*5EUfí¢∞∫ \ ¢ê∑8“mp5ÕÈw€RäÎ!°’TΩ¯Ëj`úÎa‰™—X¬˝Ú*[?˜GËƒ„Hï»b§÷≥&ÆóÑŒñ.ú,s´•Â¶ %6»€–Ì∫C∂πÄ"-Nîl#b¶ÏÜ„Qma°b#á˛»≠–Ñ‘ñh”<rN1“öJR”¬$Åm¶m-P$æÆÖÿ»¢e6∞xà<F?N‹snv&"íd1!4yùÖ2õÏ*µvf=#ÉvCÃC≈PVß°f?”f°~ÀCôÑπâ•|ZMΩ(—œÈ±ö–:¢°_»z¸»â‰∆åïñv]Ù/(ÙZdUõòC>âRA,1Ì4á`Ü	fMßL(ù^í1Ä>^ºv˚\≥ÁqFSn˜‹¬d<úb}⁄íJ∂Ã∑PÒãß‰;¬Öw≈⁄N ,FÈ∆õâ…(¥$Õ‡⁄ò!ΩfaÚ√‡qù∫8z*ã2Eÿ'¿ º¸°¿!moŸe¢Ì":\ q´g˝Dix¬\Â^˜Ú†>‚a£ôTØ3çË„dDE¸≥ÎŒ≤˘∏@†à≥ìMö€e°[5ôÖjÌÊ)I(‹–ÎìÚå¬"‹[‰
+£ØØ$ãáûwßdÏDYwÖ94yáíºìì¥W5eØ8[gsâπúœfˇ9èÊ™Ÿ'˘…ï ^ √2!wk(^`:c8µ(†≈ºΩ=rH{òMÎÿ˜á®)¿„lÂsÅ€I‰™‰R.ÊJ÷…0Àÿ}ü@'ü®pr±Ë*tØt_.óx˚GÛyskV¸JÊùΩhÓ|÷`Õ÷ÈﬁÌ6Ÿ˛—À§üπﬂ¨7≤Är-È÷QaëÂ<_∏∑‰L
+W⁄õ5+oﬂUÊ´†ºFÜ
+!ûZœâ:∂˘†Î”kÎÚx¡FDÍ|ﬁ!käyß∫eÕû`ïÆ≠¯5«Ú='∑#X¬}˜ltçÂ=¡XÄ=eD´P˝ç-›€Ã&]?¡®£ 7ÙÌ"J9¥zgtõox»‰—’PQ’¡~,ßïŸ)ù y3.ÜW 
+(öÓ*∫˜œø˛¶Ú:⁄ñ%:b(dTùıËÊGz(nØÚºùv6Ê§Á&Âx°UﬁKí∑y]'úØ0’a◊¡∫æ0wÌ"`v-ÀëŒãÄ•ìíÏbã~ˇ4*Í◊ı9ÿv§ÁFà©%í°‚aBGØ˝⁄ª:ÅÁgvÄ¿•KZ˚®[%¨q|tr⁄l±∆ÁßG7ˇàƒZÏ'—ivrÛè«{ª3P√‘ò]u˙ó•@˚040eÎõïv‚ûÅ∂p±Ûæ@≥'»2≥≠°¶Û+in˜™õÂãnæAÊãÓ2§BÆ∂˛(¢»›Ëo≥“ uâè]±BRa˚ät‘ÁE\®8ˇ·∏2€n°Z—d…ﬂ‹ìïã˙a-∑oÈ«‚4¡;˘àTò…l$åçö»N—EvÊ!=G…~qX8>wKÕ:8Ü»+€µY oΩÂæò‹ÌË⁄¢T\’F?ŒÆô6W?d,ìCBN˝t8sI>}â-à=AMq´5
+d∏ÃE∆^Ã˚≥√£X1∑eùÎ ÿ◊Y&,ü≠/s<m¨fl.%Ú*‰d)-ΩmP?'e/ñ≥‰Ò∞í:ÁK’Ö$è¡R[häÔ.°'™∆ÄEß∞6Ùv¨˚∑BBoDd„°™˛≤x	õ˚Âgç”ÂΩs¨±”‹oûìQﬁ5Q˜üë∑Ÿûå!7œ˙!◊π≤U„„ö}≈ZíùÒ“:¡óËôâµ•“l5ö-ôÑm±äfŒ≠√®8ÊîÚÃ©j†bU *=fˆH˜ ∑<·/C25Ãc‹≤ˇ…´u†K¢f–R$Oó?ª˙Z‰ÙÚ¶≠ÿö˘+Y+IQ~úÕæ^]ΩöR¡JÂœ"{5}Ñ"{5’fÕ∂ü+¸‰tŒúÉô>‚◊ŸJ^˚Ÿ31˝ÿ/fBSR”«µï⁄g©¯•âJΩ±œRÕöFYKyñ£g˝)«≤ÿ[d÷ûÿ`ìsèV’USA/∏∂∫i«øåáHcÕÒ∆;zJT•’`k gãÎÌÃ‘OÁÖúôû˜ÿ^u§Rã∂mΩ¬Qôñxˇ∆J"=¥¨B^§<°‘§;Ñ'Í|›&’Uﬁ £r@S2E◊“Í°6£KuƒÈÇÓö;K<t]sŒ–#≤˝óﬂˇÓÿˇ|´ÏÿÛÍ∞s™ı1ÓÖEv˙n¯…DmIúØñ;ué∆∑)ä¿Ê:eÁ∂#òsYÕ$'Œñ%›ÉrrQÜ∆‰¿çc¥vAÚFØ„æùçû÷ê©ˇ∫∫:ëΩÀÑ‚‚nÒ—„s'‡k¥$xg”ˇ*>0⁄≈îö”J”	êI˘4í>KøI>åÃ9†≈YÕ»X9úR ¡r›8o¸HâqÇ¿k;Ç»∂/ÿÏoæ≈øFf∆ïúWLå¢“9;l"É6„M≠ Cw4Ã§≠áFî_¯ß
+d˘Y‚˚Æ;Ó:≥·ΩMY”ﬁ≤Àœéˆæ¯≈8⁄u
+Î=ÚÍÂê˘ÕÑÚ~ÁËê=?:≈Oö/˜Zß'çìäÉáΩæ<ù¸˛òÎüÓn◊Ì8Aw‹ı‹ØÎs4∆._ `è⁄=Ô‹1˝ïs◊[2◊ótP8õê¨>¿≤cû‡˚:Á>´5ﬁ9=g–πpóXk‡øoÉm∏∏ƒ¸‡÷„◊\UËDpGœówâ‰g¯wƒ˜Vª∏„¶$ﬂY‡*T◊ã˜ííçΩ‹^0˘d
+hÔw›ˆàL{ˇëÙ>:J&Á¨	Ô°\6`¯Œé2K’ƒËäÂDdiêæªÕœw≠‚¬∞µróZD à$œ˘*B>∫nÁZäx∏´íRwÎÌËÍòè∫H	Qûp‡éù+^ˆö¯î~|á’Éˆƒ*ÖørùÄ¯®hÂèéØÀo3>∞‡Ù 
+¬†#1≈b·¥≈é`+¬¸K4#˘”n˛Äb(ÑÈ›≈^˙^!Ê∫qkRØÍızÙbØÎ¯gxØ%÷.‚v¸>à£ãäá/≥öìsﬁ8¢√¯±¯4xt™32MX8%R|µ˙Ïî¡∏◊õj•d◊á1q‚3«feC¶tÙ)éÉ◊÷Oô«M>K6y2o‘‰ﬂ‘A+û∑sÛ-B,}n∞Ú›0p;~7ªÆø%£H]?(Ì)óÊrù¡jÅﬁ6’S∂•∞—å0˚%ˇß&Sƒ;∆Pä˘œ|ÀàBÚa+¨ñqëÈssq±åÈ3\»˘°!xèR˘Z/jÈøß&¿OYŒ%È’¥Æ¸8ºaµ˛(ÍjA_ç‹^3 ‚∆ÉJiú¸ï§ˇÜM§≈éOˆwˆé˚Õ‚˝#øî2)¶Z≈9¸‡ñï≤e|S¶Å—Q)‡Weû&¨\®œß0Å∫dÑ◊ÂE;F≤ËwÑ‰‹Ã9tßLŸ_Ω >u<?QEH’¡4ØìÔÊ")'RÈHQà/¥ºÛ€
+ÑÄ`~·nç-ˆ¶9‡5 ‘ªØ3gx{kÿûü(úBèwxôOÌ‚|∏`ÊP∆ã˘∏ºıÆÏÄïSI¡SHK{/6TèÖ°
+vÕ}‘j∆´[Å‘T\ﬁö™˛–˘˜t]IÔà¥hXN‰ZIWKï’bB:⁄&FÏå}ˆ∏ÉP‰≥‹|áŒZSƒåóK>ö›n¡(zÒ√[.˝a‡˜ΩﬁIå4,ú∑6ãƒxÅA«ç}—k
+*‘€&:£Oo˛˘%œ ™5æhÏ7w>k≤_±÷·—/ü7ˆ˜ß’Ås“˘M:0ÔrMze‰àãs–P8-è¸Â6¨>¯ä˘˘*{Á9…	∞ÖÑfÜaøı¥|·IE˛•«<"ZÃK)õˇF≈Œ@™8#CIÀúË©∆”tûZÃ˛/5ﬂ¬¡•9e§°SûyΩû÷oJg»†c´ı2Hz$]	I›&$äë0±am™ §<óòUÉ‹S»B˚µÉâÃ<Ï«SR˚Œ<X&¶Jü1b?ÀZÁ6@M[òe6úÄvDÎ¬èxÌìn˙)ÿ≠.…¢®°˘Œ”ÖŒìr_©‘ Wå»Ã/vKåîœ>…aGÑw‹Ú:9èÁ	Ìü◊⁄”ù˜]‡“ÖùbfGxäºf◊?(∏ä/†aÊHs8ÁUHŸi—ä∫DÓ63!hMÃÑQzJêdÈ$«HLØ®öëÊT/ÿ64åù‡ú6Ω⁄zOµ¶ˇ„O1P Lç”ÕY¨’™≤%ˇTqot'Tº‘Ë"‘<A'RéïhÀëÒ%sÆwõwΩsftùfΩ
+)D#l9`,\÷-pàâ!ˆ1Ò7Ì„7ì√ H,Òﬂ&ÅÒb*>¢Á:XÈo5ÌK◊Üµ®—c=Ô´±◊Â®FÌ UGQ|¢•∆jŸ	ô	^ˇò5Îç˙‚sôl»zXJœ	ŒS’ı8^∂ÉÓì~Éœ=Ñ†—ÍRGù<ÊOIZ/,i®„¯àÂ,ÖGH‹Cb¸˚¸{(˛_ÅwËÄiÄóD?¶ç‡›√6+¡¶€√“2øs8¸Ú*ﬂ∆?|4ÜÀ⁄ √rÃb5~œö¬…»R-·SNñc‡∂Øå˚ﬂÜÈª/ƒø»;·x	ê√Lß'∂Ååπ+9±vc∏‡Gc7ˇò§Gj&∂Æ“ÿnÍ∆oÚ-]}tœÜÆıÌ\iÁ&ÿ∂YYπ8∆:’§æìç⁄‰cY⁄¥œ}Ó^eáû˚éZ¿Üøœ˝Y≤™z∫°µE+˜WiHıúPµ¥¯^À˜]ÈÈ‹vz— Ío“xE*ñÙ%F≠òÅÂábÎ‚@#64˛LÖ«àèQÀg∞j{^€‡ªùı∆oy‹øÉé]Êı±>¨#“}Ñ“àˆ0ÜŒÎ‚9ä˝Îƒ/Ÿ«—⁄MYªö(˘†-^„‘òˆ˙€iÏ7w'{<ÛÍ∏ÒÚ®≈ölÔ¥y“lM„¨¬Vzu|rÛÕﬂÓ@∑DÁ*òÓ÷¿ó<¬‘ÌÔÉë=√ûséNeMmÂZ∫µ-Y‚wù´ºDô“ÊﬁâS¡n'Ã|Ûüó^ﬂ£$≥a¬∂z?fv>2I+F´œ§u}&°>ôµvstF•â-Ôûb¨‹˜sÎkâ•⁄+ZÃõà0;{†-2õÂ@ë∞N$ÇBI/í·R¶ÏÿÜ˝˙Iﬁ~Ω))œ‚æN¡}V"ÉTx¨>¯±° ËH‘øåäVfE°∫Ä
+vXß€ƒuC’ü‰á‰]]v.˛9—V´∞“÷>ÙŸˆÏKª—ˆ≤©,ı˜∞ß](˚öê+ÁïyØÌjß{ﬁˆFYWöa<6{ÜïÖ˝Ö∆ﬁHêzwÃe$àç3?Ë;£]Ò{Ç^‘‚p*/4£ïBÚ”≈ØpkÃ%vì&"ù®2gWL3KgÍs¶∞æ≥©≥+¸w_t∆ëáﬁJ‘Âµ©}Zíh^V¯9ﬂœÁ{´T±£ÃY~;ººç∂?pä2,≥«É‡∏5SÚP‰∆áQcæªÕ÷À˝£f≥ìçŸ€±s…E~ ∂§FóJÌ)ÊÖ#´åŸ‰ß◊Çå3Øn√Äl»Ã"ë—-˜£Z9?ò@múñDj„SCµ«$3T3â’™≠}‡¡⁄‰U*EkÀúEtôŸº<±=”å<¢∞NK#$af;7§T˛∞∞ƒs_nùñdJ|óYÊòZæ›ÃòØí#ÁeêXÉ®FÇ08A˙/‡Jƒ~Ü´8"5'Î`ÍûàXvú û‡0?Æ(áÅ?rœ]åÅ;$ÕÚÎT2aê?á>˘8˛3Hx∏“-$‡ÙŸWcóΩÄ%úvuíƒ"Ìé1¨≥±≈c%Ï§πstÄqî›#LKåaê†7ûb§ÁoOOJ∏û¢ßóÉ!#,§¥ö"⁄œ,2˛•ÿ⁄⁄H"Û®I‹#\Qç¥d
+ôé*¥ÅvÇÆi[£kfÈÀÁd’5sìÈ\ˆ}hªL~Ã∑ﬁ9Ü©∫j•ù™]R˚uΩÕ©ÕLã<•D#F¢*Ó∆à!¿Èe\”û;ÔßXjweÚf>6Z=]ïnâí2Åó„k”©£7¥ßœmOj®FhÆ¡éÙ¯È∂§çÏ!Ñ¨(_p±;=Ôkÿ<µ˝÷æû[÷;"õ1(Œ†ÎÀ=+ï†˜˘n˜/∫c¶Ïíº©J–õÕ12äß∂0nYRÖ%°íˆ#L	rJ;mtÎ¬˛«ˇ‘ìƒ‰-∑SofÚJØÒ≤ÒõE%`dÕß?≤â)Yyêy	@uˆVÒ6Áõ¯*∑EjRıC6ÑoXseeÀ∫…ä"≥™¢ìÂ={∆‡,ú≈¢\àJ»ö¢Mm‰è‘b!RóÍwY•Í˙™MeSë¨'$„*°>éZBÑÍˇt'ÓtEClºîB!
+œî¡ﬁ¥?AUÄÛ#¿·L∫årLèöY∏U)9£BÀs‹'Ì∞0ΩCà
+Ö¬$ÖÕú¨U‘~˙í2hâ9ÇMìk@∞π8}Ë	Ë≤∆K/÷ÆX ,mº≤ãˇ«j™<˚ëÁK&ˆÓπ;‡¸úDúË=xÄ	MS_@ÿ¬˚{≠”àM˛Ë˘˛ﬁÀ∆Œﬁ—a≥fpc'˙—ŒËÕ≥C	4ôï‚*¿ö4{Ûh+®îMæ<(q:5¬vví¿lÀ9⁄„áS+KÉGr∆c¡’w^wåÖf;ÇgÎJ®]0˘=0ªF>™ ∆ôKõé∆Jê2ù_t¯…jfÀã*Á ⁄"ŸKêPú_s+≠0ﬂ—bU0YiÙ4S@¶—Ö€Õh∫ˇ'üE√Ä8#ôE§®OÿÖ|ZqìDÌkıÕr¢ˆ∏yä}ØzL1w]–"‹öD8;àÓîÄm©Îg=—Uº…—•c∑ãñÛ9ÿ£`æé∆Ë∆ﬁ∫∏‰|÷	n˛ ÉÂ¥úãÛyÑ;S8ÊaƒÄÕeÍÁf¥.)F˘mÄœÒòË<¯ë\CR0Ewù+Q¿Í÷âËåqºw£sºΩIE)éH∏§Áéÿ{'ÄÙ~~O-Pc	Dy¨“Ê)Ãl5Z¶∂‚Ùú†ﬂ98ªûïSê´áw∆jÒH~ÚL‹πH,Â©›¸…∂©ˆXzA^ËÂÏ‚3Î¥!P’õ°#˙0æ˘ÀÔ˚_ºÁu}vö$òúú|‹iáÒ´/^≥ÓÕwN¯ÜˆêkX‰ m¥¡„“ˇ·ü¢ÀD≈íñ1≥ ≠:¨˛›∑	∆È’√ˆÙ€¨>j9UuòÃ4#óä~Ünﬂ„ªQÂ˚˜ˇ˝Ôﬂ∞Sóù9Ωë√©¶£Qàfü» B7s`7¢UáOıalÊ2÷¶AM\y˘~ÛO33¬U§BÙbÛ¬&Ï˝Ê–[W¸Ñª‚^óKæãy]í 7ñ$Pæ©€8£û\So“TÈ)@ﬂ“¬äÈYŒ·Ó°Ùqio¶úá4Ô'’≥¡™:N€˝Z¿æ–∑ à˚Èµa-ÃV·¢ÉPJ0e6@¶’…õ&ô8mYﬂôœ4tZã≤Å∞!–˚*báΩ1◊ä8.*ï9g„DΩ~smáﬂütÀ¶¶;ÂÂﬂ¨í&∞+%u·˘ÿÎa¶ˆ˙Lz`óô`õËay}~ƒYã+˚bƒ7éíF®Qµß˘û,.eó‹ed*	R´`¥ÚPäÔMl•f°Zï›e¶Ekb·T∑(w"„ñ/ÿcdÈ9}ü≠∞#0˙≠≤Z¯˚⁄ÂÚ[rO˘ÑÓπŸï&SbËID√g˝“∂4#Uö%3áUau±Y>˜Gæ‡¿‚m‹˘Nﬂ(©;Ÿ,¶®&ÎÚìU°,Â@û^[’æ—iª˝œ:Á«úΩÉªı†£•cﬂËÈ<•:≈§5Å2ã<Fﬁ®Ø%2t'òà¯øm⁄±[3ñÈ@ˆ	A¸ûÈgéù:%ú4±ôA7ñì¶jS5Mj‹EDµ»‰ailñ<>≤E¨{ên*™PUãÇà]Öñß∏F µÒ£¿;˜∞∞’÷˝Ë$gˆÇ-a∂èL*åhM2ßDî¨jÔ^-k¥ÖñM“Ïô€πpˆ¸¡1RNÇÓÃ=¯†cdO÷√aœ’NE∆ÖÖÈﬂwOŸ√µAÕnÓˆ≥ìˆ5¬ãùäªb
+≤ôäø+⁄±*Ô…πÑ≥Ó8Ã ‹ûß€ìÌOÒa){'.MdiÛ‹ìÿøp›ûªÎˆ‹gyé≈‡¨ÊÖ‚C.û“|ÎìCT[›l9%N'º∏∑9Q%Ôﬁ¬3µ7ËzQû•Á¬„pj∫ =Q}©§Ã´∏ª˜¢˝"‰üÍ&ä ~JY⁄ÎÛìÿ€|ù¸ÇÓ·kj¡qÆdÁÌå&ÍÎ€ìÿ|›Eíøûsçj[íEz->È'âøŸ∆wE √ó’¬°$B>&n∑c:ΩnM(a|7{èåEÒ5JÍﬂÅèu•2Y≈`$ìäùb)ÏÑ¨qW≈1Ö)|ïw:(®ÚÜw·"yËSÖãwQ—_·Ö?®Èí≤U>®©aÎÀAqÂíFo
+FÈRŒÈµ{sWƒÕ]¬ÏfmnÆY~iÎ©Êm{∫b◊ôó˘~ ≥lí[˘¨à
+†Ûtˆ[üÖ5^´NÍ;óµ’%FÿŸÚº7⁄@pë¿…›êG—ávV
+o´V≈3* ¯MXÑ¥(˚>vŒ—ˆ–π˝å©Å?.ı•+5›AúoM‰¢äáxÉ⁄f£Òﬂ∏¶]´Ò^¨kŸO¸}√∆´vèµÇó$áŸrX·O;Óˆí∆skÃ ®W$LÚÇ¨’Lôﬂ5˝§öT+ÓLAˆÃ¶Àıèßí§ï6~[Ü;R≤E&ëód‰S‚_–ù
+˜ï0ÊA˜yßµ7H√∫„¿·ø  º⁄Û√—Uœ}6ô0òTH¶˚f^|÷7∂ÆaqX‚<®4*‹d%Øk{¢ùc∆
+]CpíË.í'˘.íµt©;	5H°kls!úœ¨´,r‘øsz~‡R˘∞ãF%◊ñ±A¥—Ü⁄~;)P_^6t3Úœ§ﬁ&Ü:
+‡0»ë*{c˙uúvË˜∆ò…Ëûç8Z`‰ã›7µçlòÛï˜o0€§ZÀCdÆcwÏB‚‡O=ª–ƒ`¬⁄ÎTi&˝ÑÆõÏVëπ˛`Á¬úCÉ5W¢@Úb∆Ç¯påÚ'¸≤ñ%Ø†WÁ˝°‰5g√lEΩsÅ.ˆñÉæWÀª!√3ø3∑¸Ò®Á‹ÂÅ?êß–Ç¡öY…/ ˛iˇ]¨˜Æ*∆±µIÛê‰Rãú °ÚQ*ÂS*E±†[J%ÛQ&ïeíI&ÒòƒJ°¯(îÚzÚ˝J	 Ì‰íÇv˚(ö èè¢…$öNù–·ÿ|V˚ÒbE—TmÌäï;‡s◊˛Àf◊úäX¥üˆÜ5ß¡!SãÃ˛a3Zaó˜π∏,ó÷áΩJx|i´nﬂ”¨ë.Ùh+$¬0œ|qHlÙ˜r]∞ãÂWÎè± Úù,Î¶HÚı$ É‚PUêΩ’K ·ëM$ …Œ∞ùu©ÒiDÜZò8Œ;©$´Z±‰>0ê9ÊOlª·±ïH;h€ˆ¨“~™!¿Ôc¶tΩ–i˜‹Æ&˛ˆ}^¶ŸvÇ‰¢—?¢Pûç^0Ò4¡ìN^ãÎN%‹õÑ9ò7ˇH@‚µ©‡Ï∂Û1ÁKU»2á…Ü7ªAﬁé‡ˆò¡%zÎ|Ôj9Áå-º;A◊	l≤Ù˘”Ï&T•‰åJπØ¥ã…¨¶‘`Ê–®π∫Í-sCñ˛π‡ä¢∏OW∞nª?®Á6ôEŒ?]iàŸ}åDù €ıõÚ¥D"Ω8::mû∞óÕ√ÊIc˘,˜¨q|ú"==Û}îË¶ÎÖ=3© ÆÊ:dÉ≥èëÔ∞/ó9i£3eÎ¶ â£”ˆz^wπ1≤ˇ˘[_]Ã˛¸ˇ¡vΩ–Ω˘#rí ü‹)Ï≠N‡GKÏƒu:#v≈^xÅÀ1p¯C8Ú75H‚%’g¬wpºÅ6r8nGª0\/˜èû√?«çì;iæ‹kùû4Nÿ·ÁÕ/é‡ä/ˆˆöáßG©±|Z˙°&·Öˇ˛–}z…”£ÛÚO2zúwÈvô7 ÖÓÎe‰d÷¬ÌIúŒó›¿"èH¿):M;@~ä¬”dRÊÃYo "‹È!T#J.ﬂb´KÇ~™ˇ|sâ¡©µÕ|‡F$ûµ€◊‚€◊¯Ω´˘∑∫óﬁ®ÍcuxÀ´≠û≠˝l›yM·Ïâ¨îæsπ¸˜‡4z'‚ºÊ5Ç4„Ô √‚Á´Ô.rãDÈó[áŸ:<Ü/Ëús8Mû–»ì<≤ûÛ*hò©Ôqâ^<\ø 	BﬂOgÅôQFxí¢6)(°ëœÍ4ï ƒ∫·”„ﬁ8Ø
+`7[™LHb€ F˛]‰E(z—ˆk∫€ΩBÔN‡‹uG†˜πÌW˜h<ÄaøıŸô7 É¿süWõ(ƒ∫îlqëö_ÑÒ Zo-M“’Œú^XÏ50•ıñ&oÍ€e§FQtøK—$	¸ÔJqJeôŒVlﬁÛm€∞^D‡ñ4	`Ù[„vÖ§0`0y|‰Ú—øŒ1EbAv≈w·¢RIk'˜$/!Ö%/`€E8Ë©7ÙY≠ÂûsöÒ.ãÿô!–•¢ÆßâÚû/ÂCæEûZ4ÌÂı"Î‹6Ô+Ù9Y¿OW¯˚S˛⁄à¿i&’°¬Ò|iœl6µ©fµ˜,f>ïPÁ™-∏óCîëÉ .o⁄Å◊?˜É´ZG¸‡πa=j‚’ÍÎ“FJÒüô<‹¸¬ò˘	›9^UÉ5Pª‰`~(9 ÎDT⁄»0öfâMôñë)ﬁ`‡çLIó+%ìÇ Ω'|ú`'Å±({`Yç2#Ï• [aM/±∂LÔÉXﬁ ÀxM≥Dﬂìµi)§ÿú À®ß≥ æwÀBËs¸z‡£tﬂƒvE,úFwb0Œ)ø˝YÒXêñÁ Õ]Ò_‰Bêt°ﬂøU†MÇ k°Ãå)â´q’€Î9[lgÔÁÑ• ÍÏä‡s≈9‚,Ï˘{q¬`9ÖË,4fT`cùπ4|8)ö¯8µ£7˝ZºßÃ'Kà28Ü˙πµQ“´(DŒ˚÷Ët`Ωèˆ∫eí#/~®›m/wâ§≤d$¡Ã#ﬁ‘∞OÈwƒà§™º¸‰'Ï©?DA˛‹‹6ö¢<îOÇa‡AO¸zΩ˛tE\XZ}=y”pÃ•Â”E1ANÏÕ˛À6¸3˚Ì¿Ωfµy¯%D8y}‰ø@km}Òz1ÓW…s ÄwOWƒº4à&≥$ÿu√ë7 :Ù{æpÏh¬±ÿí._è≈h"%æôí»ÜËuçÀû≤ı• ,I îàÄT+vhò]ò‚Ωw$*Ñª	¶¢å&±`ä.ñ∆¶Qh5˙Ê;GëMÍ7∫Qd<®’w˙ñΩ4,*Æ˜ÿ.˘∏–ï#Ω±DÊ> ëqx‹¡!◊Vh'^ûXõùÎxÒ-ñØ>x#ÎÄúqnS ÿ!$kÊÃp∆¯8Ú ﬁëMsÁÊâ»X^â^∂6øh∂ 
+ínJMCRÕO©YœM®Q©∆H…4V\Œ™@Õê±ÕÖ	‹Ø∆^‡vK/ˆúé{Ø„œÊàFÕÎ„&^Q2ãõßMéôù§Ó-ˇ3af(ÆÀ≤$]*@ Ìé;_≠\ôW®q– ÙÑ…¨NOåæpj⁄‚‰®∫P<îÖ≥o
+è€!/—ªÇ ‚π +h‹vî85MÛ˙fäÊ,E`´rµ‘∑÷|ªÖ^ÿH@ÀèJÉÛB$~¯!wµ·5;~((…xı’>æ_◊g>;s:£qPÊàSá_Z∏.¯}ÙÖÒÅ-ãB¯G˘ºoéºØ∆ºVnÌ‘9ÔëöÛJøéÜXÅ¿Èôt)€"Qú≠ºNπÙ›úS‰úõå}°ôqÆ÷`/ﬁÄËÇ“:"•h(*V´¡hëöM%≥ë…aäØ€(Ç≈i}ﬂÊ˝&’·é∞XZ</?ï·ƒÌ˚Ô\G¬EmTrËÔSv‚ˆÕøRÄÁ¶.ÎbÂ*KaBSD∆îäGSò5Õ%Ëè@Ã∂ù∑˛˚—ûÛ÷Öèˇ
+ÒNeÌËé»Û=Ï\%’Bﬁl£^¯ÉøvØv˝˜É∏µÚ%V‘qÎ∞ÇƒN”ƒ9∞`Æ¨„÷áÅ˚‘Æ{Êå{£öÃ/¶f£€≈yi∏∫Ïâq`%«~AYuÔÍ’-˜ıoAP> —‡®q]â+“è*%5gñùªZÆ2…ı)kà‚ı∑j.ê`˘ª·HIÔJß+s¶tπõñ…>.Ü[„Û(Dnô$Û‰’ÇlKlAà6˛ìn¸ó¨Sj"tôˇˆv4c˛Ûg>ﬂ¬kæKácÛ.M»§ÁÚ›ûjt%Œx∏ôÓ)» &p6„åP ÃŒÀjx#Ûû\i«5)¨ü∑Ωé†weµ&LàvœïiÛKl«wùÓ{y‹*◊dS	â@ﬁ@xÏÜõT.+Ûk^Ç©ÏÜ≤ıïQ∂…j∂)OaÕ@∆˝Ù¿{›4ä´˙Ë¸ÔÜ‹G!%îèâs	 å"F&πaˆ‹Ã~ªÀˆ•;⁄?Bq‹à[ñ"ZSbﬁ|U!∆s|Ø:?ßKN∆'◊3@^Â/EñE)‡¨`ÜT€·r'Œ:ü8Î∆rPëY¬µ◊ó√=˘˝7ˇÇãúÌ8CÙtE	‹£ˆ»@O·/Ff¶{*%Lq◊√˛ˆDíËyq1Ô0∞˛=ß∑ƒn˛˘“˘ãT´ANs|€JñÉ⁄@EÁd:ç·ÉRúo·˚äÕN|‡‰gÔÊª¡{Óü˚£õo≠?Ìé7*S?-6É˚¥Sh2I¢€ıﬁy]ØãπJXg≥XwQ¸∞üË~ÿír•
+œ£[Qxf´ÚTVz6hJO∆„TÓ˜¢,âı‹πp;_∂˝K≠ø©D¯Á›˘,0.»Ë˛d-FÕ©‘0¥ò˙,Hß@à‚YπXçT…Ü„√¿òÒîøZ©Í`0ñ†ÇJÕB,æÄıìıà€•R2 ÛU"6næsBB¥‹®ì(ï¥)`™if/#—.Â•˝Ê∞ï…õöo›˛∞Á«ëÃNW#=Ûõ´ıUò])Ô‡ä˘«ıÕ’/ŸßåõÚl^¸Ÿ¯!ˇΩ^˛&Í|1≤|\Ö;ø∆ã/1Ø{πHÒ·hscÓ∏.Sˇ÷c…¢ä˘_&éhÁØPÔê`f‚»àZaQg Ç=cØÍı∫2öØi%%ÊW0tØ„˛BS∫¬@kH
+:ÒÙ∂K™jA*Â°|V¯òÀ∏‡ó7ß$âãÚ~ [&$
+£Õdp3Û†ôaeÒïTéB;Œ›jªö6-ê[µ˘RΩY⁄‚s8"q<Ñ•'zô†Kt)n‹¡R4OØ◊-Mum“"2ÊÉıîÌ
+$â…q%èá0oï.(ª∆á3U…‰â∂ÑâV9ºÚ¿∞™´EÈ€l›ñGÊc'Õùy=ÿ_kµˇöÔï«mi‘âBÔöπ=∞'©}˘N8™ªA‡µÖ]∑Ì¢´˝îN·R~»÷πF¬‹Ü}⁄î¥˜‚6ÁÓZñL-	Ê`6RﬁÏÀV‘ô?ˇ€ˇ%(#4íB
+OüA˜±ˆq–8p©À—n1fπë‘íœKl"Ìﬁ´≠úúÖW´ØóòP%∂ÿ¬¬Sƒ3û`◊Ø	z#µú≠2ﬂ‰ÈmŒŸÕ5ÛL˚î5ê‰œò?;6∑'ÄqZ—¶Ω¨™ÿF√qˆ=Ué¡“w‹ZÕÈtñX»É°ÔC']E±#•oqâ≠dãxﬁàó~ñiLÅŒì€Ízgg–îhr_≈|ßEI‘t6ƒ‰Mnò-'&	;Ì∞Üù\dOŸj}u˝.¢∑¢˛kö($áÑ†‡2·}R/g`¬.\øπ¶Qõ∂∆}g:#ïW©∏ŸZXºfƒÆˇ˘ﬂ~˚øˇ˝∂3v∫ÅÉΩ|S{·ÙF0bÛÛº≥	ã%Ù	 Ë…Íç≥≈\k“(≤T¡#dYP≈Å|ÅLÖÌº]å´π·;q;"4Ï≤ü∞Œ;êõ£‚öÀïâ≈É_N»¯÷Xãxüu;ŸóNåâQ|Ëiˇπ¯"Óˇy|øù˝æ˝Áe»wË:ÂéÛŒ(~&øπô+±´dæóKÇÿ3˛√ôÜ—ÍØ1OnøùIoTw6[XËñπa`£ıí_°œÑ9q†cLAä]C¿∆4%3‚§<ìñÂ±1≈≥GÚkÛrãÄG(‘Û©ÆÀ„¢F&ì*™¶fîñ§·Ys€/â`{#%ê*˛ \x–WïcûZ+)W&sBÊÆl¬ü3)3Ωˇ∆h)ÍƒQÓrt÷«r““àL;_çΩH‹∏%˘{≈ÊB∑Ô$çâﬂhMQf•ˆ◊».R^t]0w⁄©zìÜÄVΩ¨ÔûÕï†Û¢´úÀgs∆ÀróÁÆc/öW'4R„Âﬁ ìD¬˛˛ÔŸ⁄∏HÀ¡ã”Ts®F∑–Ëæ„‹Ÿ¡Õüz#oàî‹`ÚÒÀ%ˆ“A=Ã◊%ˆ¬Áòi‰Dv/KÖ‘?{X€Ä3æOÄÛ±ÉÙºa©ûBeeóöI’/2% ⁄ÃÚµÔÖÇ¯ ë=Ï¿ät∫~1È†‘ä£ë”π@^Ì[IúÙ´vJRëZTûòY‘ÎpF#û#As¿ıúë)ØÙ≠Éñ=Næ« F^ßj^PÄäÈrÁ∑≤Ùô®s^ˇúÖAGtnÙÆô”âﬂà¡ÕëÉ‚ø˝{‹¡&§DÈ/sâ»j<ç È|â»Ã®¯úÂ/≤,\≥ÚÏZî#d¨˚¥ûBüS†1w§Çó~vW{}Á‹≠EÅTo(SD@-ê‚5]/*ˆV1ÀL/„”Êï[ ÂHu´Ë≈†ÓÚÀÊHÖZÆ®à¬ÄúæIÿxPà5ÓÛˇ  ˇˇÏ}o…yÊ_©•µ‡–&G√/≠$Ïj1")-â‰q(98aqÍôiŒ¥∂ß{‹›CâKH «!go,91∞N∞ñ'∑∏€ú} ›9N.Ã≤‡ˆ'‹˚VUwUu˜|p(ucWúØÆÆÆÆzÎ˝|Òëı†#¯Èaëˇl#Å©>„«ç˝$eŸTûx.æ-°‘i€pçËh hï8FØÔ%ÎfodVµpçÓ∫‘1‰9#£9Aï'#ôﬂEäÍï∑æp+î’y=‰©∆"\…êª”˜ê3î]âj9/ï„)"áïkµçdãÈNL)ë„Kµ	wqüo‰Pœ…îBá˘&YÙ!KñâgxHµ¯Õˇ¯ÔÑ+uã‰˘rÆfzT˜3‚Ìº¸A®ÊnÈT«û£'€˙?T©Ã›LáÎûÒF~Ë§ãí¥V~ã2|ø˝DYÇÀ¥|Üî¡N·s8MˇÊÎW]ê`IwÊj¿“ìÜÏﬂh§"%ÅTé©q—¬ZóO§. bôîÁëT
+U&v>$L…Œï‚ûÉ‘)Oë‚?:	Ú¡Å‰wi¿÷´L\“:}Ë}∞`†vı€™üóHQc±iÏK4°ﬂª÷5rd®a¢˛>_ZíˇÎ∫k|™c6˘6Ym¨m?ysõbŸD;&—úNﬂ8±â˛¨£É–\ª;wã±Á ÅÀ£—Òtt§Fe©
+à¸®“‘p¨C¯€∫môH∞ju°ô"âc~¬·S–ın2†jê«∞
+C›ZÃõ∂etoí«∞µÆ\9CHµ∫e?≠-=_·)–x◊‘ñÍûÕ„ÊÎ◊ñÍÓ®ÌzNmmôl,=,π—µÑõt&RÖ!Ôi`ë‹ÙáÃ—›ëÈ°ß€•Ω…€ó˚1	Ã˝ÂπZx^,˜2©ô#f>_L?¬◊À¸È…ihdÌ÷R∫AZ±<õúÕ∞EÍé@àπnÌ1w a"ë—µ1≥#._ÁKD-∞ÑO”Öy´=8º«ÑTr[≈/îŸÑQî
+ÍÓÀs™®§ö0º≥:!^≥√s=∆¶∑LqŸ∆Ë-QÍ°NOFÉ“ß≠ë[J≠Ï<ñıŸü¡ÌÜ¥7°äë‚KTΩdy‘&Ç…#öVR zπ, 	â(7¢‡åê`û◊iK©Â„£ø…F_≈ˆ~ç÷‚±ÀNºM!|j)?™∏¨ñ∫˛´ŸñTk.ˆ‹bc$'òê
+ùlf˜@˚.¿ÓMJ UÅ“®‹˘BõY
+,.ø£-Ã›Ïçˆ'˙ £ut$‰ø'∆RY˙ÆDÒ-%ci˙c1ëy∆)±gêöGæ•Qí›ª›ﬁˇ3d.onˇ…ÉΩ£˝ŸŸ#w‹ª◊⁄:‹ÅóÖÿ∑è„ﬁe!˝vÍ6ï|‹ÃMCƒ≈ùÀ†E<ı‘ï’.rﬁßh∆ì
+T:≠ö›ª≠w)Bo%ìw$b‹‹q≤Ó˛ £Îõ'˝è%C?UVÓ0Ñîòo,î¥¿]U¥V€‘=m!zkÏé¢˜ÚΩóxpIïs∫⁄à∞ìƒãî—π‰¥K=©Å∑B±B®"∂V&&ì©wÓπ∞:í- ∑¿∆I˚–è—Úñ)Es∫ÇÒ˛˛vÛŸ{∞Û∞IZ@ÓlÌûø,(∑ŸÌ∂Fm™cÓuK(ïÚ/‚‘…@ïËìä¨Rkô†0*'∏ËπçR‚KzŸ8Ã£o5éWﬂ[”>Viﬂkq˜cW… w∏‚íèí$Sï|◊⁄ÍÄı¯)Kî4”⁄R3ÕœfâMßò≈∂!4‘dÈ4˝çÿ,µÏàLb⁄˘ N Ó(ì_§¯cG'që—À vŸÈ'içBêz°yﬁﬂ@I YM!√i%›°ﬁÒªò7r±4⁄”hYªKAÊ=∞±hÿ∞s8'ÆèOÜ¸±ÒƒvÎBÿô!ü•lZªI	W¿í¶ÜT Js® R	`⁄Næ L·Û˘≥åy"ú9Ty¡˙Ωèqv∏!\ø¯†a¨aX(£f5|÷∑g@0"ÎtEy6»˝k¯V"Z!FÅdm”Àœîüê»A;ÜN™üÛπ®"Ñ´::ÅíŸ$dæß{«¶Òlô¥Ü6 ”e“¸nK|Å0!≠ÉPêÉ œõ˝KÕéF&®!8Äù’õÑ≈˚Gõ˜¯Z#©ïNòFbÀvEn≥XøÓsN5W	6.>]õEï'¿«5! …bÄ99òãR+|c£~CN"[‘¯†JîIÒ3«„·ö’R7WÆSéÆyZÔ”Å∂d†É=ƒ¬!^(8“·¿9˝Ã 0n€A‡È<Ñ`πˆK9òr=≈ñ∆ˆHósÅâ◊?µ⁄ı¶¥Î1·áÜ’]µ+gµº†êu—&GöÛDèvv˙jajO∏≠YhÇ⁄Ü∂å~-¯◊Ô÷∂—3<M"¶bKÇ3`óY¸‘jILgI %C◊Fö◊†l˜ÅÓ±ŒQæñZl¸Êw-¡ ‘P∞ ZŸÿ§oyö7íﬂ…f=;7£.v§NÙEÚ}≤8‘FÆﬁ]ú]i
+´!ØB$Ç∆+[Ÿ‡-‹˙Êã/~Eö¯∆&5¶L4Gû=8Â;w{¢eˆ,n}˝ŸÔΩÂ ﬁ‚‘∫ä˛µ°n!xÆ∫UU˘ÏLËXK≠§?˛·ûF‡ñ›'Ωä∏+µàË©Yk®u˛]@{6˝”$'zGwﬂíÖØ»ú»≤ÇÒÑôˇwI‡©·ﬁ¡wO/≥ñ¯ÛÄ&?ˇ%.&˛ûµºÛœßó,‹Úûç˛˝!{∏Ï5\ïË2ZêEî£ÕúkTÚïƒI…áªV«—1ïQRJqqÍGÜÎùøv@NÇtKw˘‘TXÍ∆˘k≤∫˘.¬⁄Ao¨QB∞ì/p':Ì>‹l5÷@•¶NGM≤9Û*•ÇÕ°'ŒÎ´®äz»|Uê„áô)õë0S"Ó¥*úDy3&J:äÖß4[S]∞òÔA∏4¬$~±<M~E¢ÊtS5#„¨!L’L<òbôõ≈\|®§˘ö¢§L°Œùê)O°ƒ +s‰f]!wä§dùq~œ|¡qié±H≥◊”üœ*hÎ¡ŒﬁQ≥XÍèÀÚÀπOÜe’W…?UÚOï¸3”‰üÔÇ»◊Ω	% qèÛ√ÇÕŸ–3ÈU'óÑYddi§√Æ=‘°L„Sçóhæ¬á∞&î]‘Ω⁄C∫—Ÿd µ“ÇÆ öjê"òf˙œ)iö»ˆÊ{∂É¥"b˙+\ÌòõL™Bô‰hÚô0IcÌ˙˙çµk˘í¯ƒ)…t9ª$Ê€dΩóÀ>∏ÿ•¿ñ|çaS∑·l÷AjíÛ≈ãﬂ¯ªÌ<ôé1îP3Ê8ΩïÚìúû^ÕÚ ±92ÜgÖΩœ√Wo¡§a˘ã	z=ÓCy7°—!>≠ë]∑–¢êJ0PäJ¶ë;Í¿÷fx,p‘’G]mQ^ß[Åÿ’¥•®ÌG‰⁄§fA3;ºe1NañíÒü¸û©ÅIb}‚m’“Ì® bÕÏ¬∏’¯Ë¨t4ß´:üì2≈Ó5‹Ãª˝`íw€5‹°mmS/u£O©	¶ºG…∑RpÜK,yß∂Áœ„ˆü˝É∑øJ∂úÛ/ÒsR€60‚Cº—i©‡=]bÿ˙ã◊‰@sYÎ€¯!©˘	OàÌ_Ô*ÏﬂÁ_∫û6»sπÀ’ÁãeBõ7=3π≠Yß‰¥/%
+äÍ1e›∏ºü∂≠”$S∏âPÈÒø»vâùcùä™IÎ€écªÿÍ_ˇ-i“w–‚Æu¢;.F#J¥ôòù\ﬁE‰õ/OÀJPóË@8Bè˜±ÿèä“M≠ÿ“CDÀ∂≠Æ¡Ï@›en«å˚''ÆoßÌaùÇ9I·rj)àï_ã´¨bÌWsT‚+zIvSÀo`¿$æXØ%kb¡D	2o¥Q>¬.'AREŒ¸°
+\¸˝-:P[0Nc{≈yÖ–≠-€:6z`¡–ËŒèÃ•¢SëÌÌ™›}å˝}=œ˛.›"∂F0ôè(3]Ì í òd√µºıÌ˝∂iÙ4œvååJï¢Ti=m¶Â]Ùä˘Å4ÛêFÁü‚QúB=ÂêzØﬁh4ˇ¸¸"\B±ÂvœJuπK*“–x5axî£*&õ≥+
+[èR‘åÁ∫¬cÜìå$àÁmÚx°"	KW@`0*K∞°zÜsá∂f>i£?û÷•ñ-xíA!i“]>Œpiè,™g,‹
+‹‘ÀtË∫:™ê6π“PrãT2UrL@Xn˙¬í‘Z9’àgË^›àÖjhKÖÈ.KHŸ÷€c
+“HCï Ω‰Çîyû¥Œh¿™5–¢)Bä√—SåÍrÈ·ù6é-_—P:¿âå≈˜∆ßÅ‚k2]0b€ä˛Ûe3_çâ€~6euZ=ê:48m5L~isëEí£9ÌD3–ôD·£⁄≥ZcôwyÖ^*G√vàùƒËùYcÜU[m@sô◊F≠F{ï˝xâbå7ñ0	≤!ªL.÷ÌTˆT¨6é®ü…Fúëp±Æ\5?í,=;3=+·´åpøÂ•˘∏ïúµ|{æôüﬂ√sl´óZ¡QìïJõÅmŸ±-ÓåŒù,¢Ó≠˝≈%ÑÁß-+G≠1ÀLÜˆ¿v∞1Ì	Õ1y‡Åºctœgå&πrÜ´ËπNŸ—cV'≤£≥/7√/Z û|`î”[|˛ÓTüB¿ÒïdîÚ„˛J§c≤Ù8ı–≈/vˆòSâ%í¬„#áÃF8nõÈqÉØva:jÒ‰v3‚zß&Õ|uÿÎﬂ$èØ∞Q|Lû?øïoà&¡b#Ü2:z_<ÊôºxÃ´YÃy'ÕNﬂá<»ôyBËÚ˛ª{ö’hŒ'BÔ]pëíæª®Oöª£ﬂXcÙ°fÇÌ»\w,ê«2+7ûÏäó’ç∑⁄(Ì«€wåûaM¬˛å∂4h(ßl~Üz#åœ˚6b?17ûÕ*òTäî¡§âME≠o≤Oèâ—≠¡¡gΩrÎÕâåùÄ\›zÕ6.sÂŸnq_ﬁÅftõ9Œ;‰¢4lß§óXêÚÈƒÀöê¢;€è«»≥‚± ≈¢—P16/nRØ[T5»„3ÉÈ/m/\yZ√ªµz	7ÌÛ
+ΩTn/=GÂƒ£ùøJ[˘&·hJŒŸI˘|ãG‰¿„ÛÊÌp·q'b+é3æYNºTŒõÊÉ[Ë€k"±MΩŸ^4¡i∞›÷LD˛‰4Ûéˇ∫Ñ)…€E‚ª∞ËXd_çH]Rüµ.ûCœ´á’¬3tÕ<˛ãî¬Õgï\ñÎ⁄ºâqÌ∑ëZ™aÀÎB%E@;É´¶À“&µñm⁄ƒ5∫}-â3vÂ~|ôo˛¢$PÚn#€Ù§jYÂ◊πúô©’âÍ~ë'√V≠–X3oIÒÍ4ÀTeÎ™E”Ô©Éäl!Óƒ¬≤~È´µ ?’¨i4´ŒÃ°ïßé6îÏÃgè˘√Y\&ãmòt¯w8rÜ&}Eù¯
+¸kÄ›–≥ÒïÌ‡¨^¸åŒa≠÷°S[äh•@7√„˝ÙÉ≥é|3 GáG˜$íôã„ΩŒªÒù=~∫rtÌkqÌöØ±TdZ°ÂZÒ~P1›¡P5].k$πjñ“ Í*ã_˚xk◊ã“=,øΩ@]Gx™Ω1⁄üõ–∫s¯sªˆ≠’F˚∆ıUÏ ˇñN˙’z˚˙⁄Òµ»W|—/µÎõõ«ÔEædìä~wºyCo¥#ﬂ—y∆æ⁄X?ﬁ‘#_Ò©Gøº∂~Ì⁄1Ì¸∆{Î´pqiaó(m≤ƒ›o0¢cqÿ†
+”qÚòé|¯+\Gˇêlo©·z„±n ·ı}•ÊÏ\b:6˜ZÕ-FÁ∫Ω{∏≥u‰C<∂äc<6ª]ﬂHzV°<V(è „†<6«~zO?ˆç^|¥«#V√Å€`Õw$ÚobPè¬ÓL∞#Nœ_ªXymc4Ãplÿbö"·⁄àcg˙ﬁ‚õ‰lë,äÖ{ çö04È”í:bœ4&¯‹˙1Ë”5ßΩV«ê$®ÿ¨>]˜Ö„nwÈ√∫E°ˆ$]í˙bgfôíËú•ÃFŒ“f∂‹¶GiKÒƒ∫zóäÎz˛¸5Gj ‰√8[óâJ•Á$ØO$ΩxöX1ô≈∞:ˆ@œKsˆ∂.tFÙˇ‰ÊÅ√9ãJ!b©ÿÒı„Î
+∑äÊﬂäÔ.†∑£ƒ|ò¨†JrC‹[™jöd∏dÂ2&ëˇ.ªäÃø#€(?‘v∞+!
+≈ ñyπï;≥9™?Í†Åø1ì‘øü\≥‘—„3ﬂGfßˇıÂûô?˚g–ù®étï‹EDÏ“ìrÔÀûø›Üı´‚çˆèÈÛFØn™"˜<2H∂:?6+ÿO≠ò£Á’v:—≥ùÛØÊíL7ËúJ( £Sò7zZå+¨=ı≠`	À7+%ÆÈnõèó°ªπc®ñé≈I¡lÓ?ªN›BÑxyÊ¸JÿOåÁƒˇΩÏZJ@;ô0¬≈√™Bâ.R‚ƒ≤I_;%0≠],¡Ùq	km-6X¶nıº>U†≤¨zä\¬”„H7ª6;doÚ†¶⁄·@ÜxÛÿÿÀë»'•ZlöÁ∞twlÛ«?#±œJµJ≠xx:x¸¸Á$¸†T{Ÿ=Õ°0âø$Ùu©Vv,œ—=›2òM«O˛â$>ÕÖ‚X&Ñ"áiTm€zH©5á[F¨{X*Ï!–ÛêZh=Íﬁ—Ã¡Hw>µó#ˆ(|lùøñ¶$π§[ø)Íã*ækEŒ~+6Æäﬁ2~åìQ‘Ì\•CL8ÇÆˇ*¬?$Íft§ﬁ¯$à√†1,5gÁ2ÇQ\ÓìùÌ›£Ê!ŸjÌ‹›?<ˇqAæKz}´-†È≠í!™dà*b∂…(∑ßcÍc'Bú!t÷ın#;S¬oMõÂÏò°Î jés&IìÈ£ÿÔ;AG‹ebt∞º2Í¿"òáwØÏ›Ω∫Éå%rJh¨∂hÎ¸’¿†¯ªSŒ5Gv|∂Ûî,Â˙†∏ Œ‹â<Øöã[¯saÜsïŒ0;g‡Ùú2='úø“ıt6c£§Kπp15s
+»§œ8.áº$ùy}’S%À#≥HucÈO°£8uœ1µ%5≈√PpGà¡ ˇˆt◊Ûg≠•hZ]*±"m/ˆ√¿9âp‡◊¨b.Qß´2ˇâÏÚx"u˛*OÙlÕıÍÓ®”—]∑∂ôØHEÖÆŒE¥6ÑÒÖÌ‚ùYÚ§6îhÜh(√ÙààØúvîÇ%Áª :÷—:àµuxI√aµgWëe*¡Ìâ8Ïî±“îGoÀ]mÓ¬ eB◊FÙ∑c{∏©∑<µêJß^∏R
+∏Û‘H.Y‹Y≤Y,  û´‚ BÒÒNLı3
+NÚ£∑»öJò‰%'à¥ï[Üîí ‚ëó,◊ +=r1¶ÇHΩcéûÃc≤I¨ìâ0ás∂ò£~/8Øñ¡Y 3˝ê≤4G~ÿ%û§„∆úq6>X_˚Ÿ?GMAxË4ı Eñ7öò#hôhú=l˚ã_%⁄ÊŸÜ¥uÓ©´)õ/(-¸ˆg5›~Iç
+TdD≥ ∂fndä.n9≤‘¶sÂØ·≈•Óâ)&w≤•ç7«3<ÒÅ Ô\£kM…ô“ô]ŒùHÙTdxZ±ÚÎ®Ò¶zwf*r∂∏I¡æ+öV%|Æ6TÇi${æﬂIá Ã>˛´“•qIS–Qá–5\ZìûÌÙM[ÎæiÛõﬂU5¡„«˚Ë∏îú·˛ÜÑ|Ã{w«µﬂûâ≈ï4Jò‹Xb£øû≠C≈“1ûœC´lkL9⁄RùbsªÓ«ZpwgèìkÒõ/~¸7yˇ¿˛˛‰w¸Ô?±ø/^±øü˝’ˇ˚›gÏÂÀœŸﬂü˛úˇÙø≤øüÛ¶>˚5˚˚k˛˛◊_ÚKøø˛)˚˚è¡?ˇ˛˜_Ô◊˜£‡Jü˝}¯Úo¬óºK/˛ïˇÂ]~ÒoÏÔ/^∞ø˝Ô¸ÛÒ~˛wﬁœˇIØÛ˘ˇeoˆS˘‰80˙@ôƒH]0<h¢£>P· AÖ¡C$ßôy˜†æ`THkÓÙÀ˜{#Õ…r=%dq‘◊éÚßçÍ^:Òc,)Õ+º+∫≤ıÅLdq{N¶¬≠ZAN‰#ï®V√“»Ö*;rL
+ı∆èá<£^Å5)˝ZûQFÄÆ6íT<◊¸PÄ™∏PQHπNÂm…\ﬁPägyí	Ω≤1Ë◊È|ê:˘y|œº;Êub∑ü‡2ÉØ=Õ∞¢À(Ü˙çnﬁÏ—[ öÈ}∞@-)≈Ó´N`…:øß¢Æ≈ªvo_Ô∆;	ãQ)?‚ı7y¿\wZOß•@,.ræîU!1E(„´âËz≤XygYsnëŸ…ÕA–_*≤Ó–öõÍR6ÍR§ˆ>‹üﬁ^íî⁄≥˚V≥'xàà¯Ñ–_k§ÚRnjÄU∞©jÑiñ]åò“Å„$˘¯Ó<CwΩÊ‘Îu˘(—hﬂÅè¡¢Ée÷ÈËCXiŒª´C´∑LÿÀ'C=xÌûÙæÛl`.D<~,&ãO¥√¥Áò(`I.*í$eÑQ*∂éU•ÀF–£æÆ¯∫4Ï”EÙáhéÖ]“…ti‚ølD∂ËöÂ'*≤XHÑ†∞€âS,ãÛ^ﬁœ∞®èñQH‡Ú¨0æ¬êÆUr„,rFylç¢”§XNRæMJ QôÎÜeﬁΩ*ãêä¬vÂFÃ’ØR±“Ru∏“Äi%º§&8„qÄöí∞XﬂcSW‡ÚhÒ[˙Òhó˘‡áÀ!ñ‚r’à/◊⁄◊∫Ï∑•_^oov‡%7⁄˙˙≥V[>õçZl–†J;/b∞âÃ56%∞˜àb˙0Ã˛#tEì Ò‰∂€∑πa‘êL	vàÙ]ûˇ ∂P;Ff≈îÖ®VFUbY{xÆ;óò∫¬ëI‹A-Lc _ˇ9‘]O9î◊fô‹˜S∂¥„Û/óÑ„…7π"r9_f2%ÛÒº,}jÎdd%í0…)éLW#ﬂ…-⁄√¡<›≈ûñìÚ…Vä|€˙S˝t€~jÂJ
+a)zÛzÓ‡J_Tg|Èu‰–“ª˚Xô^MôQ¶ñ%oèßôaÆ»;…_`©´auÃQWwÂßÁHS#YCW®=ı>„ ~~â‡ä+Ô9ÛÇ¸ô.™“≈‰	cìI'„[pŒ‡"¿œÃ∞\¡˝r˙¬EÁ@^ÿDùÒ4cíNb˙÷|≤]©ä4Œ'@ß ÚﬁÆ7‰a√IdC~á4{éﬁñé°ÛF#∂}c/µ?Ä∞Â©!®°HµZ¯yÃ¡≠CQ™i*Bx˛4YË~üƒ_Ωkå	Oô #ã˝ùÄF?	M=æò≥»±a¬–’\z•«ßSD±O¿Eº⁄¿,êåá“3ö®nX£¡›5ep7_tBÂG®êÎ≥è{^˘ ùÇµ;yg´™ÙQ$ûHUÓ ΩqûÍ¬∑˙:⁄î
+√S≈ëwGö”•’ëÉ∂aª4^ƒ!Ù√zI±îΩîï„˚‰‡pßı‡‡¡NÎhøD≈¯ÌQÚ™^º™ØÍ≈/Ω¯éÎ·f÷ÅÀ‚¢G:<H≤1çˆG(˝¶P
+nûõ<b∆Èéq˛∫ktl£àî!∫ƒ˚ÊíSk»A¶UÃdºiö;Öj<∫g⁄˛ŸÕêò8˝T´πŸhOßñ˚ ¶•≥“Ëj›9uƒ∫◊ÖÎDñÙ∏•"Ó‡f¯vC)£§iµgƒËÇ¶ÂÍÕ“Ã≈eBªü¥ÇO∞¬¯&fû˛¸%Ê¥íÁÀÍˆæ72@gâ∑¯"ümæ¸À|tÀ≈öª|6ˆ√|çiVº©¶ïhË3yC<Z;ú’‚!D•?ìmë-E6+kx5,ÿ”¨”ºã°ã4bH˘ÖŸÖ¡jVUD¨éõdk≈oëí6ï¡ët.Ë~in⁄ŸÀı5w†Œ≥ø("µÛå√7©áe&ˇ∏ÉÖ[8K1%TùU√[¡3ËÀqä⁄7'€%¡ïfLˆ˜å"M¨ò≠òr@”{…”ÛàïêUe∞_ºªpke%Vbô++ÍZ‡8^3wÌwvÍ^ä¸bÈÕÑø«LÑÄi∑-æN<ó4Ïs9(ËT≥1ËÁX–©} Ëb`–©f“∏œe—†SM˘{“Ç◊]l–]¢ô_¸¥SÃ:˚é}0Â∫ˆöÁP«r{‘~ç4wI[sÒL∞’5r_w%·ú¥D¶=yËÑAïh'=h˛Á6AO–z˙ÍRîÙ›¨Ï.qÅîN]D(aM;zán;–:ΩäË◊0	FéU¨Œ&·Cáœ◊íı6úU}ä7.lfûO·ÆæﬂÇÌ˘SœÑQÕPa„¯dÖ∫\yî öèL7O<ÃÌçXG]L·úµÖﬁÈµÑ.•ÜrÏ8plå´€‰¸˜¶glÀ ÀM–f<«∂z©KFG4R®rÂÃü∞uœæg£[∑Â·F][‘›ï≠˝≈%‘EiìÍb≈P®kNî?»aNƒ£#íÊ¥âå•%U§_∏ÇìÅ∑¥
+L˝±Ç≤ôTxo#Ö˙.úÑqƒÊd√#î\–≠Zº>d,+E^“í-=ü/°ã^∏ª‹cÆX28ıV«*¬—ª~üw˝,ÀNºOhå˚~'r3”¶èxñ◊°OIÙ{ÊÎ¡ﬂ2/â∏éû#ÉóP!®àΩ»,àΩÆ]o‰dˆ≤b“¨DZ≥TV¸^Iˆ≈`Wéƒ4òæö<à4Rnœı“Ë0€+YWIÌ]%`Aóm¯®*>§íéôx#o• ÑΩ/õ†'˝˘/—å‰èZ3…f„]Üø
+{»†∏Ω{=´ÕÎ„µy#´Õc∂πô’ÊÊXmÆ¢·ÒÕüˇ7“2,-&öÂcàVr≠eõ6^G÷—a-M◊jÛ,ÀÖπ´¥«…ß=rU£ |‰á<Û16Zsë¸8MRñ÷q¿îö∂sõ’ÿ$˜wéöd{á4?⁄?<,ìÿx◊÷Ã*≠±Jk¨“/Z#„∑πØ{r∏Ÿ∑G,&ñ»ÿ2z#öòœ69&}√3"=ÿ‰∫X∂xbhO@¥qªÏ⁄.ˆÔ¨G£9”ß≤Ò5∂òƒ´“ßöñÿ“N`ô∏8‰SÂôôGFÑ	ó‰Ù	gãÛW<ƒI˛Dûø∂ñi¸v‰Q@î$ˆ2Ÿ	ñßõá¡sA
+ÊEÒO|+<'@ªÄjõÏ∑üËJ5á´ÖuêÓ\µ+J_»8 V71ê?&ÄÎÙà.–!Å‰*"Pv˝O)@5E≤k ÈÕπ¥õhW¯≠DÖ)9∞…Ñ ©mÎO4|Á¸+ö¥ßÜÿrTWÔËéΩî_NÄÍßKÌ%bÇû[Iâ˘íQFØÕ`gﬂlDœ»ùNÃìbáI«]˚&Ò◊Ω∞"õøÊXtç2t!+PP zˇˇ‡h˛øI≤|Œ˘>˚%ÔÛºyî≠s∫Éóú+‡≥øöˇ	ßxÒcN{ø9Ω ˇã
+™Ê_˛6J=Õø¯!´Åœû1¸Ö¨4•9AòK5˝ÿÿ9¡Ïœ√Jp	8	¢zn(	TÑ™îMÂDòWœ«∞^+Í˚fÊPÂÕÍÊx’¨Î)_’LOã÷s¬[Ç\zYª«&&°	¶#ˇüÂﬂØ7yÎQªFÙí˜Ò=\ÛãWëkûÍ&ÓKÒÀF>ÙØÃ? }Ò∂ˆ$zÌ€/˝´»•ãì;±´/~	k^Qæ±Îùñ≠yÕ[Ó:~˘j¥∑A˘*à‰aΩ›õ2≠÷x£AëßlR\PußgA≥ê0¸DÀ®\J œ*Ï¸È?¨Ó$ˆ‡Â1ç5;•6Aä¯˘"qœfîauçû=¿ˇ°~å9à[OÀ—Øe>≤´X≥2rä<"Ÿ≠~é‘fÈªbàR2ìﬁπ ç@˜#“V€~&óqÙW<ΩÖ»éE≥Ä‰M‚”à¥:2¯ÖÚÇ∏Œämôßd®ÀaÂd!ô>·zªéîBpÖïˇEå,ƒ~…Ô‰¶vÏ°0DMõz˛0ÒõË2&Ï#§9ÇgøÚhqÒc˛Q‡}„€√ïGk∏¨ÿ{Íìã~‡kÓ$vëêi'˙1ª#ˆ≤b∞WOÉWâ}'vGpUæz©EØ§–íÎqJˆ¬ƒ| J€?Ì¥ê§é,o<Ê¡ıI1*aR‰z[§	92JÓfƒx(
+ƒnÆ«OûX©œ·1~@¢›qÙÔ’ésÎux$tªDZTªK€Jaåˆùjy«y@J`∆y∏†#j}‰C_´Á≠´[ŸS0ç§:W.gƒ,x¨÷+Òò Ω†B“( A•¶˜•Â*b~l	¡
+ò˙ì#™v≥`lâü®à0±¯“$¢K¸zjÂè|ë&vã7±#¬ïŸÄ@êÜíŸ°–™X3„Öãÿ!âÕ#bç∫°πÚç
+çäHõıhÌµÚF“ë~uò%Ä∑zif$ﬁH‰nπÉ_ˇ%√‹8ˆA"ÄÜ`z%I3µ∆~¡(Éwß:/(QTéè≈eZéÔÕ-u)í8Y∫Læ–«ø*sÒyôKd¨ﬁí"îö´s\›≤˚ﬁÓ›Ê÷Ó˘À=ÿ∂wl7Kî∏lÎÌ
+πª*q©J\.™ƒT◊∂4ß;°ó˝∂iÙ88¿√Çù⁄Ä”Ö“ob•.ázœ â≠0,ûËœãsŒøÑ€CÆ„!ºt=aï(ä$˙3î‚¢¯Ÿx )9AUóÅ∏M¥[†æ≈ƒ`U˜2’∫Î∑π‡e[uÁ≤‚Âà-\Ú¥›e–ú¯“Ωg`ﬂw-x<.Öò∂z1ó™vÒO¨™]¶ZÌ‚=ÿÃËåú√eìËÏ’ π=⁄Ì*—›?¶_S∞$≥ˇÙJdªGOØﬁÁ,·zgì›Í¢™6è{.ìÕé7¢¢#Ÿ·Jl¯«Ù≈∆Z}Ω®ÿ∏≠ôËc,)5¯Ÿï–ò/°q†ıl28ˇ BŒ´dm>¬SÊPÇ–ÓﬁÁ›µywy~C%?Çc•∏k•«}√:–Nø§ 	®d»|…ê;zßO!\®-0èı˙…NÿÍÔBG∆∞˙„•ÖÚ€–b)C=8˚≠∞÷ßjóC{ôi.ü9ûéÓRrŒ˜á°c4w¯<ëá∏Ál[œë>•öRÂ"¬Ò¿ªŒ≥làÿ69Ìè`%ï‹‘ƒt«ºø≈éÊt…˜…¢ik}a{}›YúãÌ·¬VÉ<¡.ÅÀäCà¿¨/^ÆHòæRÛöj%ú˘9£‰6XËπ.—}¢ÿ‡Àê}œsRsçì< ¥RÄXUﬁﬂÖÆCîH;ıf=ºtnç“¢ îLùs=}¯¡B£æ:¶*_ˆT¨ÍÆw(›§À?⁄D˛]ÔZÈ˘2Ìb*¸⁄ıÚ*‚.	%Ø)ãDdGû‘ ê+w%¶¸ˆHó´w“ŸŒœ~+'˙åaÜﬁÿÃ»"°ı*3rÚôë8˛Uf§»3##cı∆gF˙˘:≥±JMÿ§G∆ﬁá9êÕ€˚{ÕC“ÃL|D¬Qxí⁄)<UZ„•IkÑ’ù7≠q™ôåUíbÏ∫[ Ts±JJÖQ(qömƒ˙äÂ*
+Âœƒc2ÅÒ˝íØˇ¸g<2Ã≈7…ï¯œ⁄,í¯°Ñ∆q˙)ä€ë’,X-Unb∂.ùÜ (íBx—âNG∂GsõLæ>™£L<ƒ»çdæ‘’µñY6ÚvÙ‰Ò¬ÑQw…ó0114‚ë†ó
+æâ(,™Ê%éÛ·çûV∞Úò/09¡vXé«v›⁄~bìF∏èRw+	≈$H\<¯>ﬂÕ)+$¢MLNT,HS"™Â\@oóaÔ∏»yL7hXÜÓh†9ÁØê–„€51ÇıÜf≤∑ÄÍ+_;ˇ≠≠,a”Ÿ∑>7Œæ¸JjÂÂõ»#Ω|\N)Ω|âá&√äAnMèhè|ÄÂZÆW1≠â|ˇ˚D°±¿/KŒÒË’‡a8‚ÀEE(6π⁄å¨MVrƒlN›·≥ìftE˚πå˜∏L/-i-”Á¡ª^÷szIΩ§Òπ⁄hO(™¢6@ÓX„-ñÙ<f~1	«#ı%“⁄EVUæ}˛e§"êÄiG§_emTe÷ó–9óe÷ïs2v›ˇ®ÖÆIiúßr⁄ŒZœ”˜Jÿ∞∞	∂–ùQ‘œçáWökw™[jƒ£ı“ÕE≈T„¡–f[,mT’“ÒÔÑ…ÃBhD:…`ŸwËhNæzäùÕ`E]%-›9¡lËy¨{¶u~]rp˛˚∂âæÀdO˜éM„Ÿ2Ø˝∏k,Õ5$i,˘∆(]mT5–S µæ∏e±E%6˙∞¶°⁄Pìâje(Rúã%˛^≥”AÛmWÇï*õü¡Èo≈$Õ7%:J<èx·÷ 
+	ôç¬Á∆ ä:ï¯Lc#ÔR ]x£$B‡◊¶‡∏{Ñ«ı'+KÅfW¨[T®?'5-ÌËq6⁄®å_°?pÒsaîtI÷AÂ=À@˘eâ’E\lÚRâ5È^{±˘®,xàF∞.a2Â¡h-Öœ:[«◊~\÷¢ò¨9Bàôî°9ÄDìr8Œ´TO‡ı≤«
+∆´SîbªÊ·ZöC©∞}˛+üA´í‘VW÷WgXø10¨§≈ÌŸÎ≠Ô0ºmÌtˇÂaø\¬{¥Ö*È=vº9ëÛ-¯eœvÿ˙0…Nœ—›qµÔƒ<‰ó8-ß[˚gW™upHÙ·-CwÎ˙≥°nπ:’å·„Bö1¸>PãÒı-˙Ô|Ë¶ó©÷#øg∞
+O•ÿ√®™=ÇCYÌaº5ÂwGö”Éñì∫NØ‹ÉF]Aë=y Â)ñ◊›Wn9¬ı§=pGX÷Ì≤`N∫êÓÃp˜≠∂£ è{∫±XòµU,68&ã≈rcá∆4±	ºÎËmÕqË‘§¥†XÊE¡∆n[¬Mhâ¬cSäDæ !d±0mÍÜì¨Wi’0Y\"umŸÉ!¥óü»Ì(gvT±†(H]ﬁÔØß¢ﬁ–mGMìH‰ª≥G<£◊˜åHIQwx˛jhtE‚õ›P]⁄„t|⁄◊Â#J—©ÊıôH”ñß…w»ÍsÏË&˘˙œÖîßvÓuÑÆO£Ó)
+˘ç˙É¥˜Œöq\1
+]+°–≤0Ì∏n?‹5jûì◊Àåu´Èqãª„˙≠´:Á*ñXÅÙœÑÔÉñi8¡6[\•bà^°h{NU$Û;À∑s ·¥` 0†°ßQaEøOÓDô¸ªRyögEÑ"ù.Ï⁄	]πÀôÖëfO¸ò]Ô‘§{ˇS£Îıoí«WŒjµÙ^˝jsâ|Y±ûø˚Xú˙(#ÚTeÁ	ˆ“≠˝√£›Ωf˘Lvõ˚≠›£›áv{Á9zp¥∏€ºW`?&d≠Ø1áQL?HlÖ¢]4¡†B4ÑT3ƒr;)ë]±°`!ïj}˛Ånä∆YëFJ‚≥õdM†‹˘á@?|&‘
+˝#K;Ñ≥VTår˜¬©˙ )H·Ô•õZjØÆ·™]ã©ì	c5≠b®ıˆd^€ZH«û·F[Sm•ﬂ|Ò”øínáJ˝c#µù√ﬁëô}∑pÎèØn∫u¢[†B7iÿè”Ë6á√wdImÙR*≈)ÑMùö”+®ûÇ’§∏˚XàÓ¢æÄ„ÏPÏ7ŒBé}õñZòò=·Èu“¸(GdhwùÛW.1M˝Ï[”W3∞U≠oCìCâAÎ–9hg∂›G:h˛Ó2—˙∂„‡ã.B! Ïû;r;é1‰†,pÓ@É5îäÔ¬…∆â÷’‡g„ÿÅWı≤Mπ84u˝…îÌ¨ÜÒ¥àoM…Ô?`e êÈìÒ·Ñè^æŒòñ¢∫\•’7t≥ªÖÏ“Â®‹Ÿ±EùMö;≠ïµÕkdgmgGuÉ˘(E≥@W”	†∑é–›É›†3(\¨1¢YƒƒLä≠ÈCÀóÜ©ùË‰¸˜`
+h‚tœ∞∑jB πõ#ú’sÃ)“ÏÄi;—8ÛÉcàc-◊ë°Ü`{Èö9„“2¨éc[∆ßú–…∞\O≥ºÛWñÆ˘≥Çï °∫»2r«¿"€—'0Aî°bÔû$]z·ë•'≠NVOíFó+=ÈrÈI/^œNOZ≠Ûî<Ã‹cÓFÎ‹ãPñ]î˚èÀ_Côgì‚õ¢*≥s¨”Oñ}0UwâPµjHAKIç¬>πWdTwiÇjﬂIx˝üEÒÁ˘n≠!›U¢„∂¶ÙN©∂ò∞&§ÙìÆ9)≤∑4M›·¸x,õ∂í)∂zw…µ∑¨+ëÍÊº0e®ı∞Ó$2˚#Ö)µ q>í.ﬂt∞3∫ˆRù¥2≤4>gâeæ—ô∂Zˆ1úJUP›è)⁄u@i≠-cÇ¥ãúò˚¯´É÷_cõÏp>ﬂQúP√ÄXË◊h°º>—±&€ëÕmıÏûıF∏6Ÿçp≠⁄«%ﬁ_˛hv·Zù⁄ËhÖÉ¥:àÕ∞1r9v[·éK„` ÅaSQ⁄”\,í≤“	ºXç≈	ÕãvÌ∂£ÉÚ¢Úkú-odfM»5í}ã™]À4∆∞Òf®]ºe8SœÃVHM`∑Ô÷'+ÚIﬁ8›~ÓÉ=ÇïØÅ{=~“áSmkÍƒ1A¯Ê⁄πÆö∆õ2Fáz«hÎëäªëLV9ÅŒ{P¡4˛Îh÷ß0;·´ÎçwAC£&Ê¨2œø¿˝MdÙﬁø:í%˛N|[üÏ∂^Ì`â„Ô`/~3ªlΩNÓ˚l‘MÍÊEìéö>∞qÌ;=Ω9‘é≥€`ñ'¥¶€‘úûç±ÚO±=êüXÜRµÔ–l£˜¡¢È:bizÁ_ˆ–8cÙeˆ=/‹JLàI;Ì&t¥,„?%É’z¢{≥ÉÊ}¢∂É+L{¢ì>H∫ü˙s‚uÔ:∂À)¢V˙´q≤O·∆ÉpÃ;·ïò%À¡`Â¨ÛCü5AÈÏàP—_FgÍ∆dw`…6UÌ¿óm~˘ÉŸÌ¿∞k÷àeÒÚ,]t˜lﬂπÄ¯èÿªpX„ËDÍÒ;O3MåÈRã—X˘°vç;2©˝h ÿ¶ÛÓ¸µı!Ÿ°´!Z:Áø•·Â˜1O€ÍÖê.‘1rç}˜LEëF√’ ò¸ﬂãG«?ìÊ{i‹ùk‘–≈~ûh≈h?†é‡v@ã@[:
+üod`^ß=†l‚æ›ƒ¨ñÕ«¨M%∂
+‘ˆÒ7_¸‰?ì?æ:≤¡¨åå Ç®8	)èë“H
+¿;S Ÿß&rád…j˚G˚{;òÁDˆöwÓ6∑vœ_Ó£Ç…~¢Ô–[π&™B"Ia˚Ñ°
+≥í£r∫∫∑;øÊ‚«˜5Ø_hœjòîNV»™¨⁄πxÕQ™Ëe}BGES5%Ût´ØüÄ®∏ß{≈≤,	i‚Ö[]ƒ$˙AÆ‘’∫8¡#xt∞ÎØ-ìıe≤Ò1≠‡3∫œî|äŸâ≠ÓÉ∂î%ˆÚô-‰Æ°?{¸î÷KˆÈø±¥Q˘Ñ∏"É‰d›L-¶…b"SÙÈ µED[&ÚZ#9µ7ã“´=,ª_Yí§$Rñ£ùÔÉ
+++ÀR?˝|“©òú1¨⁄ ôÔ»ÂL…*ªç42®P¿0MK:°TetÖì≈eõtîjF…V,óTáX˚PTT©
+*ÂvSõ.ÂäÊjÇÄˆû1A÷Ñ§y9ìIÂzœ]Íö¸´ù¡PG››8öXÕSNë7{àY mu–<lí√ùªª≠£C‰∏:ÿ?<⁄!˜õ{ê¯ä‹ﬂ9 $º¢aÖª∂fV§Wó´∞±"ΩöK\Y¨∆fíjíÃW‘%Ã"B-ibË≤ËÈæÈ;RgrMJv‘ıÅ˝ƒxû*å5+KÃÜ˚*ﬁÖäˇJÖ6õŸ^à@À•Ñ»“–ÎCG?Å%≤≠k#”´	aÒhø5dbˆ”ß∆¿…vTJÿåqLjÿ»-“XíP0%ãœÜ#ª•ù¿2wqZ‘í≥t;ÖµÙ„=€”iÍûc`^!w _ÜÊys¯ÚÏ⁄bJÅÏ'4Á† À8ØÑlú∞ Â#c√U—	˘«ƒ	…0ªÚÇ$I~ì¬dpÉÀÑ≥{Âb4JÆÀ‚ÑF…∆√ú‰AŒ5T!©B˙ˆ4¨’•¡ùÏ”r9Õú>∆wj%‹∆GW;ƒ?œÛÄEgÅ≤áü¥Ï6<è÷…tW	‡ù‹;äπm'Œ~+Ä‹. »˚≤a§”e+|¥	„£ÒE]¡£˘á$ ´π@GõòÎP≤‚"‰TTÂ-5s/&çz?⁄mqîå≠˝˚˜véˆ1¶Ãà4º|O‰>ÏcH›9≠‹áóœ}XÇ£Í˙f≈Q5S_‚Gly	âaŸªTr±fñ,ƒ$î»`úπ1)A'bÍãŸ;?Jt°r" úàPJ¨?£≠¨‹£uw4ÄEç≈ ÃBÀõ·Ñóãm-◊≤U›Xˆ≤R†îeÛH:¨’ƒà–à*Ÿ1+˙àÚ7;£¡»±≠Ù`%∆∆WIaK0‹∞¢“TBÆú’RKñS“µ¥ÿÒ)ü´êÍEÜU£˜∏eGÅû8È«ƒº°˚<?RO)È~*˘|ò{!d‰ùÂÛQAÒ›ÉŒjë´X^cLËà˜XÈ”z∏ƒÆ-øØáAh¿%µÙV∆?¯∞nÍVœÎ”°æ$üÇèœjÔàö«fEﬂ˘W¶ôîKÚ|©§T=]πŒFÑ´1	÷∏:bíw=ÊO*Üzà«ûM˙⁄©raıL~ù£MÔJév˛{Kú∑,ùØäT†1f¬â@k˝õ`Sú.©≤y?hÇbønP¡⁄Øwa§ü«7øı∏Í›¸˛?   ˇˇÃ]ÕÇ0æ˚;ò`‚œAŒå&>âD9 	¬¡ﬁ›ñ°nåv<ËÕ bÏ§køØ_˘˝·'Úëd”‡i√MV˛∏ÀrÖ;á™8ïBÚ42q–∏†ˇ	∫Ç£∆´3¨]È-˙X4⁄Av£juç†Ù:r,)>S,»|Jxˇå£¬∫‡ûWhÿo°Hä4…™26L™Òt†∂ê…®¸‚1Ô˙RW" E`ã>„HsÚÛt%æ÷ÀZsO∞3—¨PÓAØˇ8“ã\”ö—Dy<âÑ;”≈ßÜæ0ì‡ÊΩ‚çn–Ì:Òπ®És@RDæ¢Bvâﬁw_-Ze“•›d†Ÿ#f©t≥°óp7àb[M·¶=‰‰<aO¡Ü,ñU£⁄≥*c˜·íôL«d"<‹Î{˝èüW¸+KDπˇ¡	¿◊<G7?ßıZ÷⁄7˙˛1¬ÕŸ,^   ˇˇ Û]pﬁ

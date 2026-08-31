@@ -81,6 +81,26 @@ export interface Movimiento {
   fechaCreacion: string;
 }
 
+export const calculateUpdatedAccountBalance = (
+  currentSaldo: number,
+  monto: number,
+  tipoMovimiento: 'ingreso' | 'egreso' | 'pago_deuda' | 'income' | 'expense',
+  accountType?: string
+): number => {
+  const isIncome = tipoMovimiento === 'ingreso' || tipoMovimiento === 'income';
+  const isDebt = accountType === 'deuda';
+
+  if (isDebt) {
+    if (currentSaldo < 0) {
+      return isIncome ? currentSaldo + monto : currentSaldo - monto;
+    } else {
+      return isIncome ? currentSaldo - monto : currentSaldo + monto;
+    }
+  } else {
+    return isIncome ? currentSaldo + monto : currentSaldo - monto;
+  }
+};
+
 @Injectable({
   providedIn: 'root'
 })
@@ -89,82 +109,12 @@ export class FinanceService {
   private auth: Auth = inject(Auth);
 
   /**
-    * Verifica si el usuario tiene cuentas registradas y, si está vacío,
-    * siembra las cuentas, categorías y transacciones por defecto.
-    */
-  async seedDefaultDataIfEmpty(uid: string): Promise<void> {
-    const path = `usuarios/${uid}/cuentas`;
-    try {
-      const cuentasRef = collection(this.firestore, path);
-      const cuentasSnap = await getDocs(query(cuentasRef, limit(1)));
-      if (cuentasSnap.empty) {
-        console.log('Sembrando cuentas por defecto...');
-        // Cuentas predeterminadas
-        const defaultAccounts = [
-          { nombre: 'Efectivo Personal', tipo: 'credito' as const, saldo: 1500.00, fechaCreacion: new Date().toISOString() },
-          { nombre: 'Banco Ahorros', tipo: 'credito' as const, saldo: 3450.00, fechaCreacion: new Date().toISOString() },
-          { nombre: 'Tarjeta Visa Oro', tipo: 'deuda' as const, saldo: 850.00, fechaCreacion: new Date().toISOString() }
-        ];
-        
-        const createdAccountIds: string[] = [];
-        for (const c of defaultAccounts) {
-          const docRef = await addDoc(cuentasRef, c);
-          createdAccountIds.push(docRef.id);
-        }
-
-        console.log('Sembrando categorías por defecto...');
-        // Categorías predeterminadas
-        const categoriasRef = collection(this.firestore, `usuarios/${uid}/categorias`);
-        const defaultCategories = [
-          { nombre: 'Sueldo', tipo: 'ingreso' as const, fechaCreacion: new Date().toISOString() },
-          { nombre: 'Inversión', tipo: 'ingreso' as const, fechaCreacion: new Date().toISOString() },
-          { nombre: 'Ventas', tipo: 'ingreso' as const, fechaCreacion: new Date().toISOString() },
-          { nombre: 'Freelance', tipo: 'ingreso' as const, fechaCreacion: new Date().toISOString() },
-          { nombre: 'Alimentos', tipo: 'egreso' as const, fechaCreacion: new Date().toISOString() },
-          { nombre: 'Alquiler', tipo: 'egreso' as const, fechaCreacion: new Date().toISOString() },
-          { nombre: 'Servicios', tipo: 'egreso' as const, fechaCreacion: new Date().toISOString() },
-          { nombre: 'Transporte', tipo: 'egreso' as const, fechaCreacion: new Date().toISOString() },
-          { nombre: 'Ocio', tipo: 'egreso' as const, fechaCreacion: new Date().toISOString() },
-          { nombre: 'Salud', tipo: 'egreso' as const, fechaCreacion: new Date().toISOString() },
-          { nombre: 'Otros', tipo: 'ambos' as const, fechaCreacion: new Date().toISOString() }
-        ];
-        for (const cat of defaultCategories) {
-          await addDoc(categoriasRef, cat);
-        }
-
-        console.log('Sembrando transacciones iniciales por defecto...');
-        // Movimientos iniciales para tener un panel visualmente atractivo
-        const movimientosRef = collection(this.firestore, `usuarios/${uid}/movimientos`);
-        const todayDate = new Date().toISOString().split('T')[0];
-        const defaultMovimientos = [
-          { monto: 3000.00, tipo: 'ingreso' as const, categoria: 'Sueldo', descripcion: 'Nómina Mensual', fecha: todayDate, fechaCreacion: new Date().toISOString() },
-          { monto: 450.00, tipo: 'egreso' as const, categoria: 'Alimentos', descripcion: 'Supermercado Mensual', fecha: todayDate, fechaCreacion: new Date(Date.now() + 1000).toISOString() },
-          { monto: 150.00, tipo: 'egreso' as const, categoria: 'Servicios', descripcion: 'Luz e Internet', fecha: todayDate, fechaCreacion: new Date(Date.now() + 2000).toISOString() },
-          { monto: 250.00, tipo: 'egreso' as const, categoria: 'Ocio', descripcion: 'Cenas y Salidas', fecha: todayDate, fechaCreacion: new Date(Date.now() + 3000).toISOString() }
-        ];
-        const primaryAccountId = createdAccountIds[0] || '';
-        for (const mov of defaultMovimientos) {
-          await addDoc(movimientosRef, {
-            ...mov,
-            cuentaOrigenId: primaryAccountId
-          });
-        }
-        console.log('¡Siembre de datos completado!');
-      }
-    } catch (error) {
-      console.error('Error sembrando datos por defecto:', error);
-    }
-  }
-
-  /**
     * Obtiene un Observable que emite las cuentas del usuario autenticado en tiempo real.
     */
   getCuentas(): Observable<Cuenta[]> {
     return authState(this.auth).pipe(
       switchMap(user => {
         if (!user) return of([]);
-        // Siembra de forma asíncrona pero sin bloquear la suscripción
-        this.seedDefaultDataIfEmpty(user.uid);
         const cuentasRef = collection(this.firestore, `usuarios/${user.uid}/cuentas`);
         const q = query(cuentasRef, orderBy('nombre', 'asc'));
         return collectionData(q, { idField: 'id' }) as Observable<Cuenta[]>;
@@ -279,10 +229,9 @@ export class FinanceService {
             throw new Error('La cuenta especificada no existe.');
           }
 
-          const saldoActual = cuentaSnap.data()['saldo'] || 0;
-          const nuevoSaldo = movimiento.tipo === 'ingreso'
-            ? saldoActual + movimiento.monto
-            : saldoActual - movimiento.monto;
+          const cuentaData = cuentaSnap.data();
+          const saldoActual = cuentaData['saldo'] || 0;
+          const nuevoSaldo = calculateUpdatedAccountBalance(saldoActual, movimiento.monto, movimiento.tipo, cuentaData['tipo']);
 
           transaction.update(cuentaRef, { saldo: nuevoSaldo });
         }
@@ -318,7 +267,10 @@ export class FinanceService {
           transaction.update(cuentaOrigenRef, { saldo: saldoOrigenActual - movimiento.monto });
 
           // El pago de deuda reduce el balance de la deuda (saldo pendiente disminuye)
-          transaction.update(cuentaDeudaRef, { saldo: saldoDeudaActual - movimiento.monto });
+          const nuevoSaldoDeuda = saldoDeudaActual < 0
+            ? saldoDeudaActual + movimiento.monto
+            : saldoDeudaActual - movimiento.monto;
+          transaction.update(cuentaDeudaRef, { saldo: nuevoSaldoDeuda });
         }
 
         // Escribir el nuevo documento de movimiento en el lote de la transacción
