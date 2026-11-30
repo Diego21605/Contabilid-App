@@ -1,3 +1,4 @@
+import { provisionTestAccess } from './accessFixture';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { initializeApp, deleteApp } from 'firebase/app';
@@ -23,6 +24,7 @@ async function fixture() {
   try {
     const { user } = await signInAnonymously(auth);
     const uid = user.uid;
+    await provisionTestAccess(uid);
     const key = await deriveKeyFromGoogleUid(uid);
     const account = (id: string) => doc(db, 'usuarios', uid, 'cuentas', id);
     const debt = (id: string) => doc(db, 'usuarios', uid, 'deudas', id);
