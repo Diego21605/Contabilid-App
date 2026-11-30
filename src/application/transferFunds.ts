@@ -1,0 +1,98 @@
+import { collection, doc, runTransaction, type Firestore, type DocumentData, type DocumentReference } from 'firebase/firestore';
+import { decryptDoc, encryptDoc } from '../security';
+import { planTransfer, type TransferAccount, type AccountPatch } from '../domain/transfer';
+
+export interface TransferRequest {
+  sourceId: string;
+  targetId: string;
+  amount: number;
+  date: string;
+  dateISO: string;
+  description: string;
+  allowOverdraft?: boolean;
+  metadata?: Record<string, unknown>;
+  operationId?: string;
+}
+
+// Both forms use this service. No UI state or writes outside the transaction.
+export async function transferFunds(db: Firestore, uid: string, key: CryptoKey | null, request: TransferRequest): Promise<string> {
+  if (!uid || !key || !globalThis.crypto?.subtle || (key as CryptoKey & { isMock?: boolean }).isMock) {
+    throw new Error('Se requiere una clave de cifrado valida para transferir.');
+  }
+  if (!request.sourceId || !request.targetId || request.sourceId === request.targetId) throw new Error('Selecciona dos cuentas diferentes.');
+  if (!Number.isFinite(request.amount) || request.amount <= 0) throw new Error('Monto invalido.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(request.date) || !Number.isFinite(Date.parse(request.dateISO))) throw new Error('Fecha invalida.');
+  const movements = collection(db, 'usuarios', uid, 'movimientos');
+  const operationId = request.operationId ?? doc(movements).id;
+  if (!/^[A-Za-z0-9_-]{1,100}$/.test(operationId)) throw new Error('Identificador de operacion invalido.');
+  const outRef = doc(movements, operationId + '-out');
+  const inRef = doc(movements, operationId + '-in');
+  const sourceRef = doc(db, 'usuarios', uid, 'cuentas', request.sourceId);
+  const targetRef = doc(db, 'usuarios', uid, 'cuentas', request.targetId);
+  const createdAt = new Date().toISOString();
+
+  await runTransaction(db, async transaction => {
+    const [outSnap, inSnap, sourceSnap, targetSnap] = await Promise.all([
+      transaction.get(outRef), transaction.get(inRef), transaction.get(sourceRef), transaction.get(targetRef),
+    ]);
+    if (outSnap.exists() || inSnap.exists()) {
+      if (!outSnap.exists() || !inSnap.exists()) throw new Error('Transferencia previa incompleta; requiere conciliacion.');
+      const [out, incoming] = await Promise.all([decryptDoc(outSnap.data(), key), decryptDoc(inSnap.data(), key)]);
+      if (out.transferId !== operationId || incoming.transferId !== operationId ||
+          out.accountId !== request.sourceId || incoming.accountId !== request.targetId ||
+          out.amount !== request.amount || incoming.amount !== request.amount ||
+          out.fecha !== request.date || incoming.fecha !== request.date) throw new Error('Identificador de transferencia ya utilizado.');
+      return;
+    }
+    if (!sourceSnap.exists() || !targetSnap.exists()) throw new Error('Cuentas no encontradas.');
+    const [sourceData, targetData] = await Promise.all([decryptDoc(sourceSnap.data(), key), decryptDoc(targetSnap.data(), key)]);
+    type LinkedDebt = { ref: DocumentReference<DocumentData>; data: DocumentData };
+    async function readDebt(account: DocumentData, accountId: string): Promise<LinkedDebt | null> {
+      if (account.tipo !== 'deuda' && !account.debtId) return null;
+      if (account.tipo !== 'deuda' || typeof account.debtId !== 'string' || !account.debtId) {
+        throw new Error('Cuenta de deuda sin vinculacion consistente; requiere conciliacion.');
+      }
+      const ref = doc(db, 'usuarios', uid, 'deudas', account.debtId);
+      const snap = await transaction.get(ref);
+      if (!snap.exists()) throw new Error('Deuda vinculada no encontrada.');
+      const data = await decryptDoc(snap.data(), key!);
+      if (data.accountId !== accountId) throw new Error('Vinculacion de deuda inconsistente.');
+      return { ref, data };
+    }
+    const [sourceDebt, targetDebt] = await Promise.all([readDebt(sourceData, request.sourceId), readDebt(targetData, request.targetId)]);
+    function forPlanning(data: DocumentData, id: string, debt: LinkedDebt | null): TransferAccount {
+      return { ...data, id, saldo: data.saldo,
+        originalDebtAmount: data.originalDebtAmount ?? data.originalDebt ?? debt?.data.originalDebtAmount ?? debt?.data.originalDebt,
+        paidAmount: data.paidAmount ?? debt?.data.paidAmount ?? data.initialPaid,
+      };
+    }
+    const plan = planTransfer(forPlanning(sourceData, request.sourceId, sourceDebt), forPlanning(targetData, request.targetId, targetDebt), request.amount, request.allowOverdraft);
+    const movement = (outgoing: boolean) => {
+      const accountId = outgoing ? request.sourceId : request.targetId;
+      const other = outgoing ? targetData : sourceData;
+      const description = request.description + (outgoing ? ' (Enviado a ' : ' (Recibido de ') + (other.nombre ?? 'Cuenta') + ')';
+      return { ...request.metadata, transferId: operationId, accountId, cuentaId: accountId,
+        monto: request.amount, amount: request.amount, tipo: outgoing ? 'egreso' : 'ingreso', type: outgoing ? 'expense' : 'income',
+        categoria: 'Transferencia', category: 'Transferencia', descripcion: description, description,
+        fecha: request.date, date: request.dateISO, fechaCreacion: createdAt };
+    };
+    function debtData(debt: LinkedDebt, patch: AccountPatch) {
+      const { saldo, ...rest } = patch;
+      return { ...debt.data, ...rest, balance: saldo };
+    }
+    // Finish every read and encryption before issuing any transaction writes.
+    const [outData, inData, sourceEncrypted, targetEncrypted, sourceDebtEncrypted, targetDebtEncrypted] = await Promise.all([
+      encryptDoc(movement(true), key), encryptDoc(movement(false), key),
+      encryptDoc({ ...sourceData, ...plan.source }, key), encryptDoc({ ...targetData, ...plan.target }, key),
+      sourceDebt ? encryptDoc(debtData(sourceDebt, plan.source), key) : Promise.resolve(null),
+      targetDebt ? encryptDoc(debtData(targetDebt, plan.target), key) : Promise.resolve(null),
+    ]);
+    transaction.set(outRef, outData);
+    transaction.set(inRef, inData);
+    transaction.set(sourceRef, sourceEncrypted);
+    transaction.set(targetRef, targetEncrypted);
+    if (sourceDebt && sourceDebtEncrypted) transaction.set(sourceDebt.ref, sourceDebtEncrypted);
+    if (targetDebt && targetDebtEncrypted) transaction.set(targetDebt.ref, targetDebtEncrypted);
+  });
+  return operationId;
+}

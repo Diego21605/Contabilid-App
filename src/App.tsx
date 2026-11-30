@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { transferFunds } from './application/transferFunds';
 import jsPDF from 'jspdf';
 import {
   isCreditCardAccount,
@@ -4210,65 +4211,12 @@ export default function App() {
         }
       }
 
-      const nuevoSaldoOrigen = calculateUpdatedAccountBalance(
-        sourceAccount.saldo,
-        parsedAmount,
-        'egreso',
-        sourceAccount.tipo
-      );
-      const nuevoSaldoDestino = calculateUpdatedAccountBalance(
-        targetAccount.saldo,
-        parsedAmount,
-        'ingreso',
-        targetAccount.tipo
-      );
-
-      const descTransferencia = transferDescription.trim() || `Traspaso de fondos`;
-
-      // 1. Guardar movimiento de egreso en la cuenta de origen
-      await addDoc(collection(db, 'usuarios', currentUser.uid, 'movimientos'), {
-        monto: parsedAmount,
-        tipo: 'egreso',
-        categoria: 'Transferencia',
-        descripcion: `${descTransferencia} (Enviado a ${targetAccount.nombre})`,
-        fecha: new Date().toISOString().split('T')[0],
-        fechaCreacion: new Date().toISOString(),
-        accountId: selectedAccountId,
-        cuentaId: selectedAccountId,
-        amount: parsedAmount,
-        type: 'expense',
-        category: 'Transferencia',
-        description: `${descTransferencia} (Enviado a ${targetAccount.nombre})`,
-        date: new Date().toISOString()
+      const now = new Date().toISOString();
+      await transferFunds(db, currentUser.uid, encryptionKey, {
+        sourceId: selectedAccountId, targetId: transferTargetAccountId, amount: parsedAmount,
+        date: now.split('T')[0], dateISO: now, description: transferDescription.trim() || 'Traspaso de fondos',
+        allowOverdraft: sourceAccount.tipo === 'credito' && sourceAccount.saldo < parsedAmount
       });
-
-      // 2. Guardar movimiento de ingreso en la cuenta de destino
-      await addDoc(collection(db, 'usuarios', currentUser.uid, 'movimientos'), {
-        monto: parsedAmount,
-        tipo: 'ingreso',
-        categoria: 'Transferencia',
-        descripcion: `${descTransferencia} (Recibido de ${sourceAccount.nombre})`,
-        fecha: new Date().toISOString().split('T')[0],
-        fechaCreacion: new Date().toISOString() + 'Z',
-        accountId: transferTargetAccountId,
-        cuentaId: transferTargetAccountId,
-        amount: parsedAmount,
-        type: 'income',
-        category: 'Transferencia',
-        description: `${descTransferencia} (Recibido de ${sourceAccount.nombre})`,
-        date: new Date().toISOString()
-      });
-
-      // 3. Actualizar saldos en Firestore
-      const sourceRef = doc(db, 'usuarios', currentUser.uid, 'cuentas', selectedAccountId);
-      await updateDoc(sourceRef, { saldo: nuevoSaldoOrigen });
-
-      const targetRef = doc(db, 'usuarios', currentUser.uid, 'cuentas', transferTargetAccountId);
-      await updateDoc(targetRef, { saldo: nuevoSaldoDestino });
-
-      // Sincronizar saldos de cuentas con deudas asociadas si existen
-      await syncAccountDebtBalance(currentUser.uid, selectedAccountId, nuevoSaldoOrigen);
-      await syncAccountDebtBalance(currentUser.uid, transferTargetAccountId, nuevoSaldoDestino);
 
       // Limpiar campos
       setTransferAmount('');
@@ -4534,72 +4482,12 @@ export default function App() {
           }
         }
 
-        const nuevoSaldoOrigen = calculateUpdatedAccountBalance(
-          sourceAccount.saldo,
-          parsedAmount,
-          'egreso',
-          sourceAccount.tipo
-        );
-        const nuevoSaldoDestino = calculateUpdatedAccountBalance(
-          targetAccount.saldo,
-          parsedAmount,
-          'ingreso',
-          targetAccount.tipo
-        );
-        const descTransferencia = desc || `Traspaso de fondos`;
-
-        // 1. Guardar movimiento de egreso en la cuenta de origen
-        await addDoc(collection(db, 'usuarios', currentUser.uid, 'movimientos'), {
-          monto: parsedAmount,
-          tipo: 'egreso',
-          categoria: 'Transferencia',
-          descripcion: `${descTransferencia} (Enviado a ${targetAccount.nombre})`,
-          fecha: newTxDate,
-          fechaCreacion: new Date().toISOString(),
-          accountId: newTxAccountId,
-          cuentaId: newTxAccountId,
-          amount: parsedAmount,
-          type: 'expense',
-          category: 'Transferencia',
-          description: `${descTransferencia} (Enviado a ${targetAccount.nombre})`,
-          date: todayISO,
-          attachment: newTxAttachment || '',
-          adjunto: newTxAttachment || '',
-          attachmentName: newTxAttachmentName || '',
-          ...advancedMeta
+        await transferFunds(db, currentUser.uid, encryptionKey, {
+          sourceId: newTxAccountId, targetId: newTxTargetAccountId, amount: parsedAmount,
+          date: newTxDate, dateISO: todayISO, description: desc || 'Traspaso de fondos',
+          allowOverdraft: sourceAccount.tipo === 'credito' && sourceAccount.saldo < parsedAmount,
+          metadata: { ...advancedMeta, attachment: newTxAttachment || '', adjunto: newTxAttachment || '', attachmentName: newTxAttachmentName || '' }
         });
-
-        // 2. Guardar movimiento de ingreso en la cuenta de destino
-        await addDoc(collection(db, 'usuarios', currentUser.uid, 'movimientos'), {
-          monto: parsedAmount,
-          tipo: 'ingreso',
-          categoria: 'Transferencia',
-          descripcion: `${descTransferencia} (Recibido de ${sourceAccount.nombre})`,
-          fecha: newTxDate,
-          fechaCreacion: new Date().toISOString() + 'Z',
-          accountId: newTxTargetAccountId,
-          cuentaId: newTxTargetAccountId,
-          amount: parsedAmount,
-          type: 'income',
-          category: 'Transferencia',
-          description: `${descTransferencia} (Recibido de ${sourceAccount.nombre})`,
-          date: todayISO,
-          attachment: newTxAttachment || '',
-          adjunto: newTxAttachment || '',
-          attachmentName: newTxAttachmentName || '',
-          ...advancedMeta
-        });
-
-        // 3. Actualizar saldos en Firestore
-        const sourceRef = doc(db, 'usuarios', currentUser.uid, 'cuentas', newTxAccountId);
-        await updateDoc(sourceRef, { saldo: nuevoSaldoOrigen });
-
-        const targetRef = doc(db, 'usuarios', currentUser.uid, 'cuentas', newTxTargetAccountId);
-        await updateDoc(targetRef, { saldo: nuevoSaldoDestino });
-
-        // Sincronizar saldos de cuentas con deudas asociadas si existen
-        await syncAccountDebtBalance(currentUser.uid, newTxAccountId, nuevoSaldoOrigen);
-        await syncAccountDebtBalance(currentUser.uid, newTxTargetAccountId, nuevoSaldoDestino);
 
       } else {
         // Ingreso o Gasto
