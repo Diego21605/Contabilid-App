@@ -1335,39 +1335,14 @@ export default function App() {
   };
 
   // Interceptores transparentes de Firestore para Cifrado Extremo a Extremo (E2EE)
-  const addDoc = async (colRef: any, data: any) => {
-    if (encryptionKey) {
-      const encrypted = await encryptDoc(data, encryptionKey);
-      return await firestoreAddDoc(colRef, encrypted);
-    }
-    return await firestoreAddDoc(colRef, data);
-  };
+  const addDoc = async (colRef: any, data: any) =>
+    secureAddDoc(colRef, data, encryptionKey);
 
-  const setDoc = async (docRef: any, data: any, options?: any) => {
-    if (encryptionKey) {
-      const encrypted = await encryptDoc(data, encryptionKey);
-      return await firestoreSetDoc(docRef, encrypted, options);
-    }
-    return await firestoreSetDoc(docRef, data, options);
-  };
+  const setDoc = async (docRef: any, data: any, options?: any) =>
+    secureSetDoc(docRef, data, encryptionKey, options);
 
-  const updateDoc = async (docRef: any, updatedFields: any) => {
-    if (encryptionKey) {
-      try {
-        const snap = await getDocFromServer(docRef);
-        if (snap.exists()) {
-          const currentData = await decryptDoc(snap.data(), encryptionKey);
-          const merged = { ...currentData, ...updatedFields };
-          delete merged.id;
-          const encrypted = await encryptDoc(merged, encryptionKey);
-          return await firestoreUpdateDoc(docRef, encrypted);
-        }
-      } catch (err) {
-        console.error("Error en updateDoc wrapper:", err);
-      }
-    }
-    return await firestoreUpdateDoc(docRef, updatedFields);
-  };
+  const updateDoc = async (docRef: any, updatedFields: any) =>
+    secureUpdateDoc(docRef, null, updatedFields, encryptionKey);
 
   // Estado de Transacciones
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -1789,36 +1764,42 @@ export default function App() {
 
   // Escuchar cambios en el estado de autenticación de Firebase
   useEffect(() => {
+    let generation = 0;
+    let disposed = false;
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (user) {
-        setAuthLoading(true);
-        try {
-          const authorized = await checkUserAuthorization(user);
-          setIsAuthorized(authorized);
-          if (authorized) {
-            setAuthError('');
-            // Derivar clave de E2EE determinísticamente usando el UID de Google
-            const key = await deriveKeyFromGoogleUid(user.uid);
-            setEncryptionKey(key);
-          } else {
-            setAuthError('Tu cuenta de Google no está autorizada para acceder a esta aplicación.');
-            toast.error('Acceso no autorizado.');
-            setEncryptionKey(null);
-          }
-        } catch (err) {
-          console.error("Error al validar autorización:", err);
-          setAuthError('Error al procesar el inicio de sesión.');
+      const attempt = ++generation;
+      const isCurrent = () => !disposed && attempt === generation;
+      setAuthLoading(true);
+      setEncryptionKey(null);
+      setCurrentUser(null);
+      setIsAuthorized(null);
+      setAuthError('');
+      try {
+        if (!user) return;
+        const authorized = await checkUserAuthorization(user);
+        if (!isCurrent()) return;
+        if (!authorized) {
+          setIsAuthorized(false);
+          setAuthError('Tu cuenta no esta autorizada.');
+          return;
         }
+        const key = await deriveKeyFromGoogleUid(user.uid);
+        if (!isCurrent()) return;
+        setEncryptionKey(key);
+        setIsAuthorized(true);
         setCurrentUser(user);
-      } else {
-        setCurrentUser(null);
-        setIsAuthorized(null);
+      } catch (err) {
+        if (!isCurrent()) return;
+        console.error('Error de acceso seguro:', err);
         setEncryptionKey(null);
-        setAuthError('');
+        setCurrentUser(null);
+        setIsAuthorized(false);
+        setAuthError('No fue posible inicializar el acceso seguro. Verifica que uses HTTPS.');
+      } finally {
+        if (isCurrent()) setAuthLoading(false);
       }
-      setAuthLoading(false);
     });
-    return unsubscribe;
+    return () => { disposed = true; generation++; unsubscribe(); };
   }, []);
 
   // Escuchar transacciones en tiempo real de Firestore para el usuario activo
