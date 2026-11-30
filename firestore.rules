@@ -1,24 +1,43 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // Permitir acceso completo al documento del usuario
+    function owns(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function hasAccess(userId) {
+      return owns(userId)
+        && exists(/databases/$(database)/documents/access_control/$(userId))
+        && get(/databases/$(database)/documents/access_control/$(userId)).data.active == true
+        && get(/databases/$(database)/documents/access_control/$(userId)).data.authorized == true;
+    }
+
+    // Provision and suspend users only via trusted Admin SDK / IAM console.
+    // Clients can check their own status, even when suspended.
+    match /access_control/{userId} {
+      allow get: if owns(userId);
+      allow list, create, update, delete: if false;
+    }
+
     match /usuarios/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow read, write: if hasAccess(userId);
     }
 
-    // Permitir acceso completo a cualquier subcolección y documento dentro del usuario
     match /usuarios/{userId}/{collectionId}/{documentId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow read: if hasAccess(userId);
+      // Retain legacy records for audit, but never trust or mutate them.
+      allow write: if hasAccess(userId)
+        && !(collectionId == 'configuracion' && documentId == 'acceso');
     }
 
-    // Compatibilidad para la colección /users si se requiere
     match /users/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow read, write: if hasAccess(userId);
     }
 
     match /users/{userId}/{collectionId}/{documentId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow read: if hasAccess(userId);
+      allow write: if hasAccess(userId)
+        && !(collectionId == 'configuracion' && documentId == 'acceso');
     }
   }
 }
