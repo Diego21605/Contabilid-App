@@ -1,0 +1,137 @@
+import { collection, doc, runTransaction, type Firestore } from 'firebase/firestore';
+import { decryptDoc, encryptDoc, requireEncryptionKey } from '../security';
+import { moneyCents, signedImpact, validateId } from '../domain/movementLifecycle';
+import { readAccount, prepareAccountWrites } from './movementLifecycle';
+
+export async function payDebt(db: Firestore, uid: string, rawKey: CryptoKey | null,
+  request: { debtId: string; sourceId: string; total: number; interest: number; operationId: string; date: string }) {
+  const key = requireEncryptionKey(rawKey);
+  const total = moneyCents(request.total, 'Pago total');
+  const interest = moneyCents(request.interest, 'Intereses');
+  const capital = total - interest;
+  if (total <= 0 || interest < 0 || capital < 0) throw new Error('El pago debe ser positivo y los intereses no pueden superar el total.');
+  const operationId = validateId(request.operationId, 'Operación');
+  const date = new Date(request.date);
+  if (!Number.isFinite(date.getTime())) throw new Error('Fecha inválida.');
+  const markerRef = doc(db, 'usuarios', uid, 'pagos_deuda', operationId);
+  const debtRef = doc(db, 'usuarios', uid, 'deudas', validateId(request.debtId, 'Deuda'));
+  return runTransaction(db, async tx => {
+    const marker = await tx.get(markerRef);
+    if (marker.exists()) {
+      const previous = await decryptDoc(marker.data(), key);
+      if (previous.debtId !== request.debtId || previous.sourceId !== request.sourceId || previous.total !== request.total || previous.interest !== request.interest) throw new Error('Identificador de pago ya utilizado.');
+      return { changed: false };
+    }
+    const debtSnap = await tx.get(debtRef);
+    if (!debtSnap.exists()) throw new Error('Deuda no encontrada.');
+    const debt = await decryptDoc(debtSnap.data(), key);
+    const targetId = validateId(debt.accountId, 'Cuenta vinculada');
+    if (targetId === request.sourceId) throw new Error('La cuenta de origen debe ser distinta de la deuda.');
+    const source = await readAccount(tx, db, uid, validateId(request.sourceId, 'Cuenta de origen'), key);
+    const target = await readAccount(tx, db, uid, targetId, key, true);
+    if (source.accountType !== 'credito' || target.accountType !== 'deuda' || target.debt?.ref.path !== debtRef.path) throw new Error('Selecciona una cuenta de activo y una deuda vinculada válida.');
+    if (source.balance < total) throw new Error('Saldo insuficiente en la cuenta de origen.');
+    if (capital > target.balance) throw new Error('El capital supera el saldo pendiente.');
+    const outImpact = signedImpact(total, 'expense', 'credito');
+    const inImpact = signedImpact(capital, 'income', 'deuda', target.loan);
+    const out = await prepareAccountWrites(source, outImpact, 1, key, 1);
+    const incoming = await prepareAccountWrites(target, inImpact, 1, key, capital > 0 ? 1 : 0, interest);
+    const movement = async (accountId: string, amount: number, type: 'income' | 'expense', impact: typeof outImpact) => {
+      const description = type === 'expense' ? 'Pago de deuda (capital e intereses)' : 'Abono a capital';
+      return encryptDoc({ accountId, cuentaId: accountId, amount: amount / 100, monto: amount / 100, type,
+        tipo: type === 'income' ? 'ingreso' : 'egreso', category: 'Pago Deuda', categoria: 'Pago Deuda',
+        description, descripcion: description, fecha: date.toISOString().slice(0, 10), date: date.toISOString(),
+        fechaCreacion: date.toISOString(), accountImpact: impact, paymentId: operationId,
+        reconciliationStatus: 'conciliado', estadoConciliacion: 'conciliado' }, key);
+    };
+    const outRef = doc(db, 'usuarios', uid, 'movimientos', 'payment-' + operationId + '-out');
+    const inRef = doc(db, 'usuarios', uid, 'movimientos', 'payment-' + operationId + '-in');
+    const [outSnap, inSnap] = await Promise.all([tx.get(outRef), tx.get(inRef)]);
+    if (outSnap.exists() || inSnap.exists()) throw new Error('Identificador de movimiento de pago ya utilizado.');
+    const [outDoc, inDoc, markerData] = await Promise.all([
+      movement(request.sourceId, total, 'expense', outImpact), capital > 0 ? movement(targetId, capital, 'income', inImpact) : Promise.resolve(null),
+      encryptDoc({ debtId: request.debtId, sourceId: request.sourceId, targetId, total: request.total, capital: capital / 100, interest: request.interest, fechaCreacion: date.toISOString() }, key)
+    ]);
+    for (const write of [...out.writes, ...incoming.writes]) tx.set(write.ref, write.data);
+    tx.set(outRef, outDoc); if (inDoc) tx.set(inRef, inDoc); tx.set(markerRef, markerData);
+    return { changed: true };
+  });
+}
+
+export async function executeAutomaticDebit(db: Firestore, uid: string, rawKey: CryptoKey | null, debitId: string, now: Date, manual = false) {
+  const key = requireEncryptionKey(rawKey);
+  if (!Number.isFinite(now.getTime())) throw new Error('Fecha inválida.');
+  // Use one UTC calendar across devices, matching the historical month marker.
+  const period = String(now.getUTCFullYear()) + '-' + String(now.getUTCMonth() + 1).padStart(2, '0');
+  const day = now.getUTCDate();
+  const debitRef = doc(db, 'usuarios', uid, 'debitos_automaticos', validateId(debitId, 'Débito'));
+  const operationId = 'debit-' + debitId + '-' + period;
+  const executionRef = doc(db, 'usuarios', uid, 'ejecuciones_debito', operationId);
+  const movementRef = doc(db, 'usuarios', uid, 'movimientos', operationId);
+  return runTransaction(db, async tx => {
+    const [debitSnap, execution, movement] = await Promise.all([tx.get(debitRef), tx.get(executionRef), tx.get(movementRef)]);
+    if (!debitSnap.exists()) return { status: 'skipped' } as const;
+    const debit = await decryptDoc(debitSnap.data(), key);
+    if (execution.exists()) return { status: 'skipped' } as const;
+    if (movement.exists()) throw new Error('Ejecución anterior inconsistente.');
+    if (debit.active !== true) return { status: 'skipped' } as const;
+    if (debit.lastExecutedDate && !/^\d{4}-\d{2}$/.test(debit.lastExecutedDate)) throw new Error('Período de débito inválido.');
+    if (debit.lastExecutedDate >= period) return { status: 'skipped' } as const;
+    if (!Number.isInteger(debit.dayOfMonth) || debit.dayOfMonth < 1 || debit.dayOfMonth > 31) throw new Error('Día de débito inválido.');
+    if (!manual && day < Math.min(debit.dayOfMonth, new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate())) return { status: 'skipped' } as const;
+    const amount = moneyCents(debit.amount, 'Débito');
+    if (amount <= 0) throw new Error('Monto de débito inválido.');
+    const accountId = validateId(debit.accountId, 'Cuenta de débito');
+    const account = await readAccount(tx, db, uid, accountId, key);
+    if (account.accountType !== 'credito') throw new Error('El débito automático requiere una cuenta de activo.');
+    if (account.balance < amount) return { status: 'insufficient_funds', name: debit.name } as const;
+    const impact = signedImpact(amount, 'expense', 'credito');
+    const prepared = await prepareAccountWrites(account, impact, 1, key, 1);
+    const date = now.toISOString();
+    const description = 'Débito Automático - ' + String(debit.name);
+    const [encryptedMovement, encryptedDebit, receipt] = await Promise.all([
+      encryptDoc({ accountId, cuentaId: accountId, amount: debit.amount, monto: debit.amount, type: 'expense', tipo: 'egreso',
+        category: debit.category ?? 'Otros', categoria: debit.category ?? 'Otros', description, descripcion: description,
+        fecha: period + '-' + String(day).padStart(2, '0'), date, fechaCreacion: date,
+        accountImpact: impact, automaticDebitId: debitId, automaticDebitPeriod: period,
+        reconciliationStatus: 'conciliado', estadoConciliacion: 'conciliado' }, key),
+      encryptDoc({ ...debit, lastExecutedDate: period, status: 'ok' }, key),
+      encryptDoc({ debitId, accountId, period, amount: debit.amount, fechaCreacion: date }, key)
+    ]);
+    for (const write of prepared.writes) tx.set(write.ref, write.data);
+    tx.set(movementRef, encryptedMovement); tx.set(debitRef, encryptedDebit); tx.set(executionRef, receipt);
+    return { status: 'executed', name: debit.name, amount: debit.amount } as const;
+  });
+}
+
+// The existing manual debt edit must not race with reconciliation or leave
+// the linked account and debt inconsistent. Financial edits invalidate opening-based replay.
+export async function updateLinkedDebt(db: Firestore, uid: string, rawKey: CryptoKey | null,
+  debtId: string, changes: { balance: number; originalDebt: number; minPayment: number; dueDate: string; interestRate: number; fechaInicio?: string }) {
+  const key = requireEncryptionKey(rawKey);
+  const balance = moneyCents(changes.balance, 'Saldo');
+  const original = moneyCents(changes.originalDebt, 'Capital');
+  if (balance < 0 || original < balance || moneyCents(changes.minPayment, 'Cuota') < 0 ||
+      !Number.isFinite(changes.interestRate) || changes.interestRate < 0) throw new Error('Valores de deuda inválidos.');
+  await runTransaction(db, async tx => {
+    const debtRef = doc(db, 'usuarios', uid, 'deudas', validateId(debtId, 'Deuda'));
+    const debtSnap = await tx.get(debtRef);
+    if (!debtSnap.exists()) throw new Error('Deuda no encontrada.');
+    const debt = await decryptDoc(debtSnap.data(), key);
+    const accountRef = doc(db, 'usuarios', uid, 'cuentas', validateId(debt.accountId, 'Cuenta vinculada'));
+    const accountSnap = await tx.get(accountRef);
+    if (!accountSnap.exists()) throw new Error('Cuenta vinculada no encontrada.');
+    const account = await decryptDoc(accountSnap.data(), key);
+    if (account.tipo !== 'deuda' || account.debtId !== debtId) throw new Error('Vinculación de deuda inválida.');
+    const isCard = account.isCreditCard === true || account.subtipo === 'tarjeta_credito' || account.icono === 'credit-card' || account.creditLimit != null;
+    if (isCard && account.creditLimit != null && balance > moneyCents(account.creditLimit, 'Cupo')) throw new Error('Saldo de tarjeta excede el cupo.');
+    const changed = debt.balance !== changes.balance || debt.originalDebt !== changes.originalDebt ||
+      account.saldo !== changes.balance;
+    const loanFields = isCard ? {} : { originalDebt: changes.originalDebt, originalDebtAmount: changes.originalDebt, paidAmount: (original - balance) / 100 };
+    const [accountData, debtData] = await Promise.all([
+      encryptDoc({ ...account, ...loanFields, saldo: changes.balance, ...(changed ? { ledgerInvalidated: true } : {}) }, key),
+      encryptDoc({ ...debt, ...changes, ...loanFields }, key)
+    ]);
+    tx.set(accountRef, accountData); tx.set(debtRef, debtData);
+  });
+}
