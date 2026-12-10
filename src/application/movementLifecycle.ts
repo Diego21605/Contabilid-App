@@ -9,7 +9,7 @@ type LinkedAccount = {
   balance: number; original: number | null; creditLimit?: number; accountType: 'credito' | 'deuda'; loan: boolean;
 };
 
-async function readAccount(tx: Transaction, db: Firestore, uid: string, id: string, key: CryptoKey): Promise<LinkedAccount> {
+export async function readAccount(tx: Transaction, db: Firestore, uid: string, id: string, key: CryptoKey, allowUnknownCardLimit = false): Promise<LinkedAccount> {
   const ref = doc(db, 'usuarios', uid, 'cuentas', id);
   const snapshot = await tx.get(ref);
   if (!snapshot.exists()) throw new Error('Cuenta asociada no encontrada.');
@@ -28,8 +28,8 @@ async function readAccount(tx: Transaction, db: Firestore, uid: string, id: stri
   if (linked.accountId !== id || moneyCents(linked.balance, 'Saldo de deuda') !== balance) throw new Error('Saldo o vinculación de deuda inconsistente.');
   const debt = { ref: debtRef, data: linked };
   if (isCreditCardAccount(data)) {
-    const creditLimit = moneyCents(data.creditLimit, 'Cupo');
-    if (creditLimit <= 0) throw new Error('Tarjeta sin cupo válido.');
+    const creditLimit = data.creditLimit == null && allowUnknownCardLimit ? undefined : moneyCents(data.creditLimit, 'Cupo');
+    if (creditLimit !== undefined && creditLimit <= 0) throw new Error('Tarjeta sin cupo válido.');
     return { ref, data, debt, balance, original: null, accountType: 'deuda', loan: false, creditLimit };
   }
   // Do not guess capital from conflicting legacy fields.
@@ -54,13 +54,24 @@ function impactFor(movement: MovementRecord, parsed: ReturnType<typeof readMovem
   return impact;
 }
 
-async function prepareAccountWrites(account: LinkedAccount, impact: AccountImpact, factor: number, key: CryptoKey) {
+export function ledgerCountPatch(data: DocumentData, delta: number) {
+  if (data.ledgerOpening == null) return {};
+  const count = data.ledgerMovementCount;
+  if (!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(count + delta) || count + delta < 0) throw new Error('Conteo de movimientos inconsistente.');
+  return { ledgerMovementCount: count + delta };
+}
+
+export async function prepareAccountWrites(account: LinkedAccount, impact: AccountImpact, factor: number, key: CryptoKey, countDelta = 0, interestDelta = 0) {
   const patch = applyImpact(account.balance, account.original, impact, factor, account.creditLimit);
   const { saldo, ...capital } = patch;
   const writes: { ref: Ref; data: DocumentData }[] = [
-    { ref: account.ref, data: await encryptDoc({ ...account.data, ...patch }, key) },
+    { ref: account.ref, data: await encryptDoc({ ...account.data, ...patch, ...ledgerCountPatch(account.data, countDelta) }, key) },
   ];
-  if (account.debt) writes.push({ ref: account.debt.ref, data: await encryptDoc({ ...account.debt.data, ...capital, balance: saldo }, key) });
+  if (account.debt) {
+    const interest = moneyCents(account.debt.data.interestPaidYear ?? 0, 'Intereses pagados') + interestDelta;
+    if (!Number.isSafeInteger(interest) || interest < 0) throw new Error('Intereses pagados inconsistentes.');
+    writes.push({ ref: account.debt.ref, data: await encryptDoc({ ...account.debt.data, ...capital, balance: saldo, ...(interestDelta ? { interestPaidYear: interest / 100 } : {}) }, key) });
+  } else if (interestDelta) throw new Error('Intereses sin deuda vinculada.');
   return { writes, after: saldo };
 }
 
@@ -69,14 +80,14 @@ async function prepareAccountWrites(account: LinkedAccount, impact: AccountImpac
 export async function recordAccountMovement(db: Firestore, uid: string, rawKey: CryptoKey | null, data: MovementRecord): Promise<string> {
   const key = requireEncryptionKey(rawKey);
   validateId(uid, 'Usuario');
-  if (data.transferId != null) throw new Error('Usa el servicio de transferencias.');
+  if (data.transferId != null || data.paymentId != null || data.isOpening) throw new Error('Usa el servicio de transferencias.');
   const parsed = readMovement(data);
   if (parsed.status === 'anulado') throw new Error('No se puede registrar un movimiento anulado.');
   const movementRef = doc(collection(db, 'usuarios', uid, 'movimientos'));
   await runTransaction(db, async tx => {
     const account = await readAccount(tx, db, uid, parsed.accountId, key);
     const impact = signedImpact(parsed.amount, parsed.type, account.accountType, account.loan);
-    const prepared = await prepareAccountWrites(account, impact, 1, key);
+    const prepared = await prepareAccountWrites(account, impact, 1, key, 1);
     const encrypted = await encryptDoc({ ...data, accountImpact: impact, reconciliationStatus: parsed.status, estadoConciliacion: parsed.status }, key);
     for (const write of prepared.writes) tx.set(write.ref, write.data);
     tx.set(movementRef, encrypted);
@@ -100,10 +111,41 @@ export async function mutateMovement(db: Firestore, uid: string, rawKey: CryptoK
       throw new Error('Movimiento no encontrado.');
     }
     const data = await decryptDoc(snap.data(), key);
+    if (data.isOpening === true || [data.descripcion, data.description].some(v => typeof v === 'string' && /^Saldo (inicial|pendiente inicial)/i.test(v))) throw new Error('La apertura de una cuenta no se puede anular ni eliminar desde movimientos.');
     const parsed = readMovement(data);
     const entries = [{ ref, data, parsed }];
     let transferId: string | null = null;
-    if (data.transferId != null) {
+    let payment: { id: string; interest: number; targetId: string; debtId: string; interestOnly: boolean } | null = null;
+    if (data.paymentId != null) {
+      const paymentId = validateId(data.paymentId, 'Pago');
+      const marker = await tx.get(doc(db, 'usuarios', uid, 'pagos_deuda', paymentId));
+      if (!marker.exists()) throw new Error('Pago vinculado incompleto.');
+      const meta = await decryptDoc(marker.data(), key);
+      const outId = 'payment-' + paymentId + '-out';
+      const inId = 'payment-' + paymentId + '-in';
+      const total = moneyCents(meta.total, 'Pago total');
+      const capital = moneyCents(meta.capital, 'Capital');
+      const interest = moneyCents(meta.interest, 'Interés');
+      if (total !== capital + interest || capital < 0 || interest < 0 || total <= 0 || (id !== outId && id !== inId)) throw new Error('Pago vinculado inconsistente.');
+      const targetId = validateId(meta.targetId, 'Cuenta de deuda');
+      const debtId = validateId(meta.debtId, 'Deuda');
+      if (capital === 0) {
+        if (id !== outId || parsed.type !== 'expense' || parsed.amount !== total || parsed.accountId !== meta.sourceId) throw new Error('Pago de intereses inconsistente.');
+      } else {
+        const otherRef = movementRef(id === outId ? inId : outId);
+        const otherSnap = await tx.get(otherRef);
+        if (!otherSnap.exists()) throw new Error('Pago vinculado incompleto.');
+        const other = await decryptDoc(otherSnap.data(), key);
+        const otherParsed = readMovement(other);
+        const out = id === outId ? parsed : otherParsed;
+        const incoming = id === inId ? parsed : otherParsed;
+        if (other.paymentId !== paymentId || out.type !== 'expense' || incoming.type !== 'income' ||
+          out.amount !== total || incoming.amount !== capital || out.accountId !== meta.sourceId ||
+          incoming.accountId !== targetId || out.status !== incoming.status) throw new Error('Pago vinculado inconsistente.');
+        entries.push({ ref: otherRef, data: other, parsed: otherParsed });
+      }
+      payment = { id: paymentId, interest, targetId, debtId, interestOnly: capital === 0 };
+    } else if (data.transferId != null) {
       transferId = validateId(data.transferId, 'Transferencia');
       if (!/^[A-Za-z0-9_-]{1,100}$/.test(transferId)) throw new Error('Identificador de transferencia inválido.');
       const out = transferId + '-out';
@@ -130,11 +172,14 @@ export async function mutateMovement(db: Firestore, uid: string, rawKey: CryptoK
       let verifiedImpact = entry.data.accountImpact;
       const detail = { movementId: entry.ref.id, accountId: entry.parsed.accountId, amount: entry.parsed.amount / 100, type: entry.parsed.type };
       if (plan.factor === 1 && entry.data.lifecycleReversed !== true) throw new Error('Anulación anterior sin reversión verificable; requiere conciliación manual.');
-      if (plan.factor !== 0) {
-        const account = await readAccount(tx, db, uid, entry.parsed.accountId, key);
-        const impact = impactFor(entry.data, entry.parsed, account, Boolean(transferId));
+      if (plan.factor !== 0 || action.kind === 'delete') {
+        const account = await readAccount(tx, db, uid, entry.parsed.accountId, key, Boolean(payment));
+        const impact = plan.factor === 0
+          ? signedImpact(entry.parsed.amount, entry.parsed.type, account.accountType, account.loan)
+          : impactFor(entry.data, entry.parsed, account, Boolean(transferId));
+        if (payment && (entry.parsed.type === 'income' ? account.accountType !== 'deuda' || account.debt?.ref.id !== payment.debtId : account.accountType !== 'credito')) throw new Error('Cuentas de pago inconsistentes.');
         verifiedImpact = impact;
-        const result = await prepareAccountWrites(account, impact, plan.factor, key);
+        const result = await prepareAccountWrites(account, impact, plan.factor, key, action.kind === 'delete' ? -1 : 0, payment && entry.parsed.type === 'income' ? payment.interest * plan.factor : 0);
         writes.push(...result.writes);
         effects.push({ ...detail, before: account.balance / 100, after: result.after });
       } else {
@@ -145,8 +190,14 @@ export async function mutateMovement(db: Firestore, uid: string, rawKey: CryptoK
           ...(verifiedImpact != null ? { accountImpact: verifiedImpact } : {}), lifecycleReversed: plan.target === 'anulado', fechaActualizacion: at }, key) });
       }
     }
+    if (payment?.interestOnly && plan.factor !== 0) {
+      const target = await readAccount(tx, db, uid, payment.targetId, key, true);
+      if (target.accountType !== 'deuda' || target.debt?.ref.id !== payment.debtId) throw new Error('Vinculación de pago inconsistente.');
+      const extra = await prepareAccountWrites(target, signedImpact(0, 'income', 'deuda', target.loan), 1, key, 0, payment.interest * plan.factor);
+      writes.push(...extra.writes);
+    }
     if (new Set(writes.map(w => w.ref.path)).size !== writes.length) throw new Error('Documentos vinculados duplicados; requiere conciliación.');
-    const history = await encryptDoc({ action: action.kind, previousStatus: parsed.status, nextStatus: plan.target, transferId, effects, fechaCreacion: at }, key);
+    const history = await encryptDoc({ action: action.kind, previousStatus: parsed.status, nextStatus: plan.target, transferId, paymentId: payment?.id ?? null, effects, fechaCreacion: at }, key);
     // All reads, validation and encryption finish before any writes. A failed
     // commit leaves movements, accounts, linked debts and history untouched.
     for (const write of writes) tx.set(write.ref, write.data);
@@ -155,3 +206,4 @@ export async function mutateMovement(db: Firestore, uid: string, rawKey: CryptoK
     return { changed: true, status: plan.target };
   });
 }
+

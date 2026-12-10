@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { transferFunds } from './application/transferFunds';
 import { mutateMovement, recordAccountMovement } from './application/movementLifecycle';
+import { executeAutomaticDebit, payDebt, updateLinkedDebt } from './application/financialOperations';
+import { createAccountWithOpening, previewBalance, applyBalancePreview } from './application/recalculateBalance';
 import { nextStatus, statusOf } from './domain/movementLifecycle';
 import jsPDF from 'jspdf';
 import {
@@ -601,6 +603,9 @@ export default function App() {
   const [debtShowInterests, setDebtShowInterests] = useState(true);
   const [debtExtraPayment, setDebtExtraPayment] = useState<number>(300000);
   const [debtPayModal, setDebtPayModal] = useState<any | null>(null);
+  const [debtPaySourceId, setDebtPaySourceId] = useState('');
+  const debtPayOperation = useRef('');
+  const debtPayInFlight = useRef(false);
   const [debtPayAmount, setDebtPayAmount] = useState('');
   const [debtPayInterestPart, setDebtPayInterestPart] = useState('');
   const [debtPayLoading, setDebtPayLoading] = useState(false);
@@ -2257,7 +2262,7 @@ export default function App() {
       return;
     }
 
-    if (!newDebitAccountId) {
+    if (!accounts.some(a => a.id === newDebitAccountId && a.tipo === 'credito')) {
       toast.error('Por favor selecciona la cuenta de donde se debitará.');
       return;
     }
@@ -2313,96 +2318,32 @@ export default function App() {
     }
   };
 
-  // Procesar Débitos Automáticos (Evaluar fecha y disponibilidad de saldo)
+  // Procesar débitos con lecturas y recibo idempotente dentro de Firestore.
   const processAutomaticDebits = async (isManualTrigger = false) => {
-    if (!currentUser || !dbAutomaticDebits.length) {
-      if (isManualTrigger) toast('No hay débitos automáticos configurados.', { icon: 'ℹ️' });
+    if (!currentUser || !encryptionKey || !dbAutomaticDebits.length) {
+      if (isManualTrigger) toast('No hay débitos automáticos disponibles.', { icon: 'ℹ️' });
       return;
     }
-
-    const today = new Date();
-    const currentDay = today.getDate();
-    const currentYearMonth = today.toISOString().slice(0, 7);
-
-    let executedCount = 0;
-    let failedCount = 0;
-
+    const now = new Date();
+    let executed = 0;
+    let failed = 0;
     for (const debit of dbAutomaticDebits) {
-      if (!debit.active) continue;
-
-      const acc = accounts.find(a => a.id === debit.accountId);
-      const accSaldo = acc ? acc.saldo : 0;
-      const isDue = currentDay >= debit.dayOfMonth && debit.lastExecutedDate !== currentYearMonth;
-
-      if (isDue || isManualTrigger) {
-        if (!acc || accSaldo < debit.amount) {
-          // ALERTA DE SALDO INSUFICIENTE
-          failedCount++;
-          const title = `🔴 Fondo Insuficiente - Débito Automático`;
-          const body = `La cuenta "${acc ? acc.nombre : 'Seleccionada'}" no tiene suficiente saldo ($${accSaldo.toLocaleString('es-CO')}) para debitar $${debit.amount.toLocaleString('es-CO')} de "${debit.name}".`;
-
-          sendDeviceNotification(title, { body });
-          toast.error(`⚠️ Saldo insuficiente en ${acc ? acc.nombre : 'cuenta'} para debitar $${debit.amount.toLocaleString('es-CO')} (${debit.name}).`, { duration: 7000 });
-
-          try {
-            const docRef = doc(db, 'usuarios', currentUser.uid, 'debitos_automaticos', debit.id);
-            await updateDoc(docRef, { status: 'insufficient_funds' });
-          } catch (e) {
-            console.error("Error al actualizar estado del débito:", e);
-          }
-        } else if (debit.lastExecutedDate !== currentYearMonth) {
-          // POSEE SALDO Y CORRESPONDE EJECUTAR
-          try {
-            const newSaldo = acc.saldo - debit.amount;
-
-            // 1. Actualizar saldo de cuenta
-            const accRef = doc(db, 'usuarios', currentUser.uid, 'cuentas', acc.id);
-            await updateDoc(accRef, { saldo: newSaldo });
-
-            // 2. Registrar egreso en movimientos
-            await addDoc(collection(db, 'usuarios', currentUser.uid, 'movimientos'), {
-              monto: debit.amount,
-              tipo: 'egreso',
-              categoria: debit.category,
-              descripcion: `Débito Automático - ${debit.name}`,
-              fecha: new Date().toISOString().split('T')[0],
-              fechaCreacion: new Date().toISOString(),
-              accountId: acc.id,
-              cuentaId: acc.id,
-              amount: debit.amount,
-              type: 'expense',
-              category: debit.category,
-              description: `Débito Automático - ${debit.name}`,
-              date: new Date().toISOString()
-            });
-
-            // 3. Sincronizar saldo de deuda
-            await syncAccountDebtBalance(currentUser.uid, acc.id, newSaldo);
-
-            // 4. Marcar débito como ejecutado este mes
-            const docRef = doc(db, 'usuarios', currentUser.uid, 'debitos_automaticos', debit.id);
-            await updateDoc(docRef, {
-              lastExecutedDate: currentYearMonth,
-              status: 'ok'
-            });
-
-            executedCount++;
-
-            const title = `✅ Débito Automático Exitoso`;
-            const body = `Se debitaron $${debit.amount.toLocaleString('es-CO')} de "${acc.nombre}" para "${debit.name}".`;
-
-            sendDeviceNotification(title, { body });
-            toast.success(`✅ Débito automático "${debit.name}" ($${debit.amount.toLocaleString('es-CO')}) procesado en ${acc.nombre}.`);
-          } catch (err) {
-            console.error("Error al ejecutar débito automático:", err);
-          }
+      try {
+        const result = await executeAutomaticDebit(db, currentUser.uid, encryptionKey, debit.id, now, isManualTrigger);
+        if (result.status === 'executed') {
+          executed++;
+          toast.success('Débito ejecutado: ' + result.name);
+          sendDeviceNotification('Débito automático exitoso', { body: String(result.name) });
+        } else if (result.status === 'insufficient_funds') {
+          failed++;
+          toast.error('Saldo insuficiente para: ' + result.name);
         }
+      } catch (err) {
+        failed++;
+        toast.error(err instanceof Error ? err.message : 'No se pudo procesar el débito.');
       }
     }
-
-    if (isManualTrigger && executedCount === 0 && failedCount === 0) {
-      toast('Todos los débitos automáticos están al día para este mes.', { icon: 'ℹ️' });
-    }
+    if (isManualTrigger && !executed && !failed) toast('No hay débitos pendientes este mes.', { icon: 'ℹ️' });
   };
 
   // Escuchar preferencias de usuario en tiempo real desde Firestore + auto-seeding
@@ -3091,139 +3032,26 @@ export default function App() {
     }
   };
 
-  // Helper central para calcular el nuevo saldo de una cuenta (deuda vs activo)
-  const calculateUpdatedAccountBalance = (
-    currentSaldo: number,
-    monto: number,
-    tipoMovimiento: 'ingreso' | 'income' | 'egreso' | 'expense' | 'pago_deuda',
-    accountType?: string
-  ): number => {
-    const isIncome = tipoMovimiento === 'ingreso' || tipoMovimiento === 'income';
-    const isDebt = accountType === 'deuda';
-
-    if (isDebt) {
-      if (currentSaldo < 0) {
-        // Deuda con saldo negativo (ej: -7.000.000)
-        // - Ingreso / Abono (+510.000): -7.000.000 + 510.000 = -6.490.000 (reduce la deuda)
-        // - Egreso / Cargo (-510.000): -7.000.000 - 510.000 = -7.510.000 (aumenta la deuda)
-        return isIncome ? currentSaldo + monto : currentSaldo - monto;
-      } else {
-        // Deuda con saldo positivo (ej: 7.000.000)
-        // - Ingreso / Abono (+510.000): 7.000.000 - 510.000 = 6.490.000 (reduce la deuda, clamped a 0)
-        // - Egreso / Cargo (+510.000): 7.000.000 + 510.000 = 7.510.000 (aumenta la deuda)
-        const newSaldo = isIncome ? currentSaldo - monto : currentSaldo + monto;
-        return isIncome ? Math.max(0, newSaldo) : newSaldo;
-      }
-    } else {
-      // Cuenta normal de activo (banco, efectivo, ahorros)
-      return isIncome ? currentSaldo + monto : currentSaldo - monto;
-    }
-  };
-
-  // Recalcular el saldo de una cuenta a partir de sus movimientos
+  // Reconstrucción desde apertura y movimientos descifrados; confirmar antes de escribir.
   const handleRecalculateAccountBalance = async (accId: string) => {
     if (!currentUser) return;
     try {
-      const acc = accounts.find(a => a.id === accId);
-      if (!acc) return;
-
-      const txsRef = collection(db, 'usuarios', currentUser.uid, 'movimientos');
-      const q1 = query(txsRef, where('accountId', '==', accId));
-      const q1Snap = await getDocsFromServer(q1);
-
-      const q2 = query(txsRef, where('cuentaId', '==', accId));
-      const q2Snap = await getDocsFromServer(q2);
-
-      const mapDocs = new Map<string, any>();
-      q1Snap.docs.forEach(d => mapDocs.set(d.id, { id: d.id, ...d.data() }));
-      q2Snap.docs.forEach(d => mapDocs.set(d.id, { id: d.id, ...d.data() }));
-
-      const allTxs = Array.from(mapDocs.values())
-        .filter((t: any) => t.reconciliationStatus !== 'anulado')
-        .sort((a: any, b: any) => new Date(a.fechaCreacion || a.fecha || 0).getTime() - new Date(b.fechaCreacion || b.fecha || 0).getTime());
-
-      if (allTxs.length === 0) {
-        toast('No hay movimientos registrados para esta cuenta.', { icon: 'ℹ️' });
+      const preview = await previewBalance(db, currentUser.uid, encryptionKey, accId);
+      const message = 'Saldo actual: $' + preview.current.toLocaleString('es-CO') +
+        '\nSaldo reconstruido: $' + preview.balance.toLocaleString('es-CO') +
+        '\nMovimientos activos: ' + preview.active;
+      if (!preview.canApply) {
+        alert(message + '\nHistorial anterior no verificable: vista informativa, no se guardaron cambios.');
         return;
       }
-
-      const isDebt = acc.tipo === 'deuda';
-      let computedSaldo = 0;
-
-      allTxs.forEach((t: any, idx: number) => {
-        const monto = t.monto !== undefined ? t.monto : (t.amount || 0);
-        const tipo = t.tipo !== undefined ? t.tipo : (t.type || 'egreso');
-        const isInc = tipo === 'ingreso' || tipo === 'income';
-
-        if (idx === 0) {
-          if (isDebt) {
-            computedSaldo = monto;
-          } else {
-            computedSaldo = isInc ? monto : -monto;
-          }
-        } else {
-          computedSaldo = calculateUpdatedAccountBalance(computedSaldo, monto, tipo, acc.tipo);
-        }
-      });
-
-      const accRef = doc(db, 'usuarios', currentUser.uid, 'cuentas', accId);
-      await updateDoc(accRef, { saldo: computedSaldo });
-      await syncAccountDebtBalance(currentUser.uid, accId, computedSaldo);
-      toast.success(`Saldo recalculado exitosamente: $${computedSaldo.toLocaleString('es-CO')}`);
+      if (!confirm(message + '\n¿Confirmar el recálculo?')) return;
+      const balance = await applyBalancePreview(db, currentUser.uid, encryptionKey, accId, preview.fingerprint);
+      toast.success('Saldo recalculado: $' + balance.toLocaleString('es-CO'));
     } catch (err) {
-      console.error('Error al recalcular saldo:', err);
-      toast.error('Error al recalcular saldo');
+      toast.error(err instanceof Error ? err.message : 'Error al recalcular saldo.');
     }
   };
 
-  // Sincronizar saldo de cuenta con la deuda asociada
-  const syncAccountDebtBalance = async (uid: string, accountId: string, newBalance: number) => {
-    try {
-      const debtsRef = collection(db, 'usuarios', uid, 'deudas');
-      const q = query(debtsRef, where('accountId', '==', accountId));
-      const qSnap = await getDocsFromServer(q);
-      if (!qSnap.empty) {
-        for (const dDoc of qSnap.docs) {
-          await updateDoc(doc(db, 'usuarios', uid, 'deudas', dDoc.id), {
-            balance: newBalance
-          });
-        }
-      }
-    } catch (e) {
-      console.error("Error al sincronizar saldo de cuenta a deudas:", e);
-    }
-  };
-
-  // Sincronizar saldo de deuda con la cuenta asociada
-  const syncDebtAccountBalance = async (uid: string, debtId: string, newBalance: number) => {
-    try {
-      const debtRef = doc(db, 'usuarios', uid, 'deudas', debtId);
-      const debtSnap = await getDocFromServer(debtRef);
-      if (debtSnap.exists()) {
-        const debtData = debtSnap.data();
-        if (debtData.accountId) {
-          await updateDoc(doc(db, 'usuarios', uid, 'cuentas', debtData.accountId), {
-            saldo: newBalance
-          });
-        } else {
-          const accountsRef = collection(db, 'usuarios', uid, 'cuentas');
-          const q = query(accountsRef, where('debtId', '==', debtId));
-          const qSnap = await getDocsFromServer(q);
-          if (!qSnap.empty) {
-            for (const aDoc of qSnap.docs) {
-              await updateDoc(doc(db, 'usuarios', uid, 'cuentas', aDoc.id), {
-                saldo: newBalance
-              });
-            }
-          }
-        }
-      }
-    } catch (e) {
-      console.error("Error al sincronizar saldo de deuda a cuenta:", e);
-    }
-  };
-
-  // Crear deudas en Firestore
   const handleCreateDebt = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser) return;
@@ -3253,9 +3081,8 @@ export default function App() {
     try {
       const startDateIso = new Date(newDebtStartDate + 'T12:00:00').toISOString();
 
-      // 1. Crear la cuenta financiera correspondiente de tipo 'deuda'
-      const accountsRef = collection(db, 'usuarios', currentUser.uid, 'cuentas');
-      const accountDocRef = await addDoc(accountsRef, {
+      const interestRateNum = newDebtInterestRate ? parseFloat(newDebtInterestRate) : (newDebtType === 'card' ? 28 : 16);
+      await createAccountWithOpening(db, currentUser.uid, encryptionKey, {
         nombre: newDebtName.trim(),
         tipo: 'deuda',
         subtipo: 'deudas',
@@ -3264,12 +3091,7 @@ export default function App() {
         icono: newDebtType === 'card' ? 'credit-card' : 'landmark',
         fechaCreacion: startDateIso,
         fechaInicio: newDebtStartDate
-      });
-
-      // 2. Crear la obligación de deuda en Firestore vinculada a la cuenta
-      const interestRateNum = newDebtInterestRate ? parseFloat(newDebtInterestRate) : (newDebtType === 'card' ? 28 : 16);
-      const debtsRef = collection(db, 'usuarios', currentUser.uid, 'deudas');
-      const debtDocRef = await addDoc(debtsRef, {
+      }, {
         name: newDebtName.trim(),
         balance: balanceNum,
         originalDebt: originalDebtNum,
@@ -3278,34 +3100,21 @@ export default function App() {
         type: newDebtType,
         interestRate: interestRateNum,
         interestPaidYear: 0,
-        accountId: accountDocRef.id,
         fechaCreacion: startDateIso,
         fechaInicio: newDebtStartDate
-      });
-
-      // 3. Vincular el ID de la deuda en la cuenta financiera
-      await updateDoc(doc(db, 'usuarios', currentUser.uid, 'cuentas', accountDocRef.id), {
-        debtId: debtDocRef.id
-      });
-
-      // Registrar una transacción de saldo inicial para la cuenta creada de forma transparente
-      if (balanceNum > 0) {
-        await addDoc(collection(db, 'usuarios', currentUser.uid, 'movimientos'), {
+      }, {
           monto: balanceNum,
           tipo: 'egreso',
           categoria: 'Sueldo',
           descripcion: `Saldo inicial (Deuda) - ${newDebtName.trim()}`,
           fecha: newDebtStartDate,
           fechaCreacion: new Date().toISOString(),
-          accountId: accountDocRef.id,
-          cuentaId: accountDocRef.id,
           amount: balanceNum,
           type: 'expense',
           category: 'Sueldo',
           description: `Saldo inicial (Deuda) - ${newDebtName.trim()}`,
           date: startDateIso
         });
-      }
 
       toast.success('Deuda y cuenta asociada creadas con éxito.');
       setNewDebtName('');
@@ -3347,8 +3156,7 @@ export default function App() {
 
     setEditingDebtLoading(true);
     try {
-      const docRef = doc(db, 'usuarios', currentUser.uid, 'deudas', debtId);
-      await updateDoc(docRef, {
+      await updateLinkedDebt(db, currentUser.uid, encryptionKey, debtId, {
         balance: balanceNum,
         originalDebt: originalDebtNum,
         minPayment: minPaymentNum,
@@ -3356,9 +3164,6 @@ export default function App() {
         interestRate: interestRateNum,
         ...(editingDebtStartDate ? { fechaInicio: editingDebtStartDate } : {})
       });
-
-      // Sincronizar con la cuenta vinculada si existe
-      await syncDebtAccountBalance(currentUser.uid, debtId, balanceNum);
 
       toast.success('Obligación de deuda actualizada correctamente.');
 
@@ -3376,48 +3181,26 @@ export default function App() {
     }
   };
 
-  // Registrar pago / abono a deuda
+  // Registrar abono de capital e intereses contra una cuenta de activo.
   const handleRegisterDebtPayment = async (debt: any, payAmountNum: number, interestPartNum: number) => {
-    if (!currentUser || payAmountNum <= 0) return;
+    if (!currentUser || debtPayInFlight.current) return;
+    if (!debtPaySourceId) { toast.error('Selecciona una cuenta de origen.'); return; }
+    debtPayInFlight.current = true;
     setDebtPayLoading(true);
     try {
-      const capitalPart = Math.max(0, payAmountNum - interestPartNum);
-      const newBalance = Math.max(0, debt.balance - capitalPart);
-      const currentInterests = debt.interestPaidYear || 0;
-      const newInterestPaidYear = currentInterests + interestPartNum;
-
-      const docRef = doc(db, 'usuarios', currentUser.uid, 'deudas', debt.id);
-      await updateDoc(docRef, {
-        balance: newBalance,
-        interestPaidYear: newInterestPaidYear
+      await payDebt(db, currentUser.uid, encryptionKey, {
+        debtId: debt.id, sourceId: debtPaySourceId, total: payAmountNum, interest: interestPartNum,
+        operationId: debtPayOperation.current, date: new Date().toISOString()
       });
-
-      // Sincronizar saldo con la cuenta bancaria vinculada si existe
-      await syncDebtAccountBalance(currentUser.uid, debt.id, newBalance);
-
-      // Registrar movimiento de egreso por abono a deuda
-      const todayStr = new Date().toISOString().split('T')[0];
-      await addDoc(collection(db, 'usuarios', currentUser.uid, 'movimientos'), {
-        monto: payAmountNum,
-        tipo: 'egreso',
-        categoria: 'Pago Deuda',
-        descripcion: `Abono a ${debt.name} (Capital: $${capitalPart.toLocaleString('es-CO')}, Interés: $${interestPartNum.toLocaleString('es-CO')})`,
-        fecha: todayStr,
-        fechaCreacion: new Date().toISOString(),
-        amount: payAmountNum,
-        type: 'expense',
-        category: 'Pago Deuda',
-        description: `Abono a ${debt.name}`,
-        date: new Date().toISOString()
-      });
-
-      toast.success(`Abono de $${payAmountNum.toLocaleString('es-CO')} registrado con éxito.`);
+      toast.success('Abono registrado con éxito.');
       setDebtPayModal(null);
       setDebtPayAmount('');
       setDebtPayInterestPart('');
+      setDebtPaySourceId('');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `usuarios/${currentUser.uid}/deudas/${debt.id}`);
+      toast.error(err instanceof Error ? err.message : 'No fue posible registrar el pago.');
     } finally {
+      debtPayInFlight.current = false;
       setDebtPayLoading(false);
     }
   };
@@ -3888,8 +3671,11 @@ export default function App() {
     
     setNewAccountLoading(true);
     try {
-      const accountsRef = collection(db, 'usuarios', currentUser.uid, 'cuentas');
-      const docRef = await addDoc(accountsRef, {
+      const defaultMinPayment = Math.ceil(parsedBalance * 0.05) || 50;
+      const futureDate = new Date();
+      futureDate.setDate(futureDate.getDate() + 30);
+      const defaultDueDate = newAccountDebtDueDate || futureDate.toISOString().split('T')[0];
+      const accountId = await createAccountWithOpening(db, currentUser.uid, encryptionKey, {
         nombre: newAccountName.trim(),
         alias: newAccountAlias.trim(),
         tipo: finalTipo,
@@ -3910,17 +3696,7 @@ export default function App() {
         } : {}),
         fechaCreacion: finalFechaCreacion,
         ...(isDebt ? { fechaInicio: newAccountDebtStartDate } : {})
-      });
-      
-      let createdDebtId: string | null = null;
-      if (isDebt) {
-        const debtsRef = collection(db, 'usuarios', currentUser.uid, 'deudas');
-        const defaultMinPayment = Math.ceil(parsedBalance * 0.05) || 50;
-        const futureDate = new Date();
-        futureDate.setDate(futureDate.getDate() + 30);
-        const defaultDueDate = newAccountDebtDueDate || futureDate.toISOString().split('T')[0];
-
-        const debtDocRef = await addDoc(debtsRef, {
+      }, isDebt ? {
           name: newAccountName.trim(),
           balance: parsedBalance,
           originalDebt: isCC ? parsedCreditLimit : parsedOriginalDebt,
@@ -3929,36 +3705,21 @@ export default function App() {
           minPayment: defaultMinPayment,
           dueDate: defaultDueDate,
           type: isCC ? 'card' : 'loan',
-          accountId: docRef.id,
           fechaCreacion: finalFechaCreacion,
           fechaInicio: newAccountDebtStartDate
-        });
-        createdDebtId = debtDocRef.id;
-      }
-
-      if (createdDebtId) {
-        // Vincular el id de la deuda creada
-        await updateDoc(docRef, { debtId: createdDebtId });
-      }
-      
-      // Registrar transacción de saldo inicial si existe
-      if (parsedBalance > 0) {
-        await addDoc(collection(db, 'usuarios', currentUser.uid, 'movimientos'), {
-          monto: parsedBalance,
-          tipo: (finalTipo === 'credito' && !isCC) ? 'ingreso' : 'egreso',
+        } : null, parsedBalance !== 0 ? {
+          monto: Math.abs(parsedBalance),
+          tipo: (finalTipo === 'credito' && parsedBalance > 0) ? 'ingreso' : 'egreso',
           categoria: isCC ? 'Tarjeta de Crédito' : (isLoan ? 'Préstamos y Deudas' : 'Sueldo'),
           descripcion: isCC ? `Saldo inicial adeudado - ${newAccountName}` : (isLoan ? `Saldo pendiente inicial - ${newAccountName}` : `Saldo inicial - ${newAccountName}`),
           fecha: isDebt ? newAccountDebtStartDate : new Date().toISOString().split('T')[0],
           fechaCreacion: new Date().toISOString(),
-          accountId: docRef.id,
-          cuentaId: docRef.id,
-          amount: parsedBalance,
-          type: (finalTipo === 'credito' && !isCC) ? 'income' : 'expense',
+          amount: Math.abs(parsedBalance),
+          type: (finalTipo === 'credito' && parsedBalance > 0) ? 'income' : 'expense',
           category: isCC ? 'Tarjeta de Crédito' : (isLoan ? 'Préstamos y Deudas' : 'Sueldo'),
           description: isCC ? `Saldo inicial adeudado - ${newAccountName}` : (isLoan ? `Saldo pendiente inicial - ${newAccountName}` : `Saldo inicial - ${newAccountName}`),
           date: finalFechaCreacion
-        });
-      }
+        } : null);
 
       toast.success('¡Cuenta creada exitosamente!');
       setNewAccountName('');
@@ -3975,7 +3736,7 @@ export default function App() {
       setNewAccountType('credito');
       setNewAccountDebtStartDate(new Date().toISOString().split('T')[0]);
       setShowNewAccountModal(false);
-      setSelectedAccountId(docRef.id); // Autoseleccionar la cuenta creada
+      setSelectedAccountId(accountId); // Autoseleccionar la cuenta creada
     } catch (err) {
       console.error("Error creating account:", err);
       handleFirestoreError(err, OperationType.CREATE, `usuarios/${currentUser.uid}/cuentas`);
@@ -4423,7 +4184,7 @@ export default function App() {
         if (!alreadyExists) {
           const targetAccId = t.accountId || accounts[0]?.id || '';
           const todayISO = new Date(targetDateStr).toISOString();
-          await addDoc(collection(db, 'usuarios', currentUser.uid, 'movimientos'), {
+          await recordAccountMovement(db, currentUser.uid, encryptionKey, {
             monto: t.amount,
             tipo: t.type === 'income' ? 'ingreso' : 'egreso',
             categoria: t.category,
@@ -4440,14 +4201,6 @@ export default function App() {
             tags: [...(t.tags || []), '#Recurrente'],
             reconciliationStatus: 'conciliado'
           });
-          // Actualizar saldo de la cuenta
-          if (targetAccId) {
-            const acc = accounts.find(a => a.id === targetAccId);
-            if (acc) {
-              const newBal = calculateUpdatedAccountBalance(acc.saldo, t.amount, t.type, acc.tipo);
-              await updateDoc(doc(db, 'usuarios', currentUser.uid, 'cuentas', targetAccId), { saldo: newBal });
-            }
-          }
           createdCount++;
         }
       }
@@ -11311,6 +11064,8 @@ export class DashboardComponent {
                                   <button
                                     type="button"
                                     onClick={() => {
+                                      debtPayOperation.current = crypto.randomUUID();
+                                      setDebtPaySourceId('');
                                       setDebtPayModal(debt);
                                       setDebtPayAmount(formatNumberMask(debt.minPayment || 0));
                                       setDebtPayInterestPart('');
@@ -12197,7 +11952,7 @@ export class DashboardComponent {
                 className="w-full bg-slate-950/60 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
               >
                 <option value="">Selecciona cuenta</option>
-                {accounts.map(a => (
+                {accounts.filter(a => a.tipo === 'credito').map(a => (
                   <option key={a.id} value={a.id}>{a.alias || a.nombre}</option>
                 ))}
               </select>
@@ -12632,6 +12387,11 @@ export class DashboardComponent {
                 <X className="w-5 h-5" />
               </button>
             </div>
+            <select value={debtPaySourceId} onChange={e => setDebtPaySourceId(e.target.value)} disabled={debtPayLoading}
+              className="w-full bg-slate-950/60 border border-white/10 rounded-xl px-3 py-2 text-xs text-white">
+              <option value="">Selecciona cuenta de origen</option>
+              {accounts.filter(a => a.tipo === 'credito').map(a => <option key={a.id} value={a.id}>{a.alias || a.nombre} — ${a.saldo.toLocaleString('es-CO')}</option>)}
+            </select>
             <input
               type="text"
               value={debtPayAmount}
@@ -12648,7 +12408,7 @@ export class DashboardComponent {
             />
             <button
               type="button"
-              disabled={debtPayLoading}
+              disabled={debtPayLoading || !debtPaySourceId}
               onClick={() => handleRegisterDebtPayment(debtPayModal, parseNumberMask(debtPayAmount), parseNumberMask(debtPayInterestPart))}
               className="w-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
             >
