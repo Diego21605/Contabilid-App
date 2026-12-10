@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { transferFunds } from './application/transferFunds';
+import { mutateMovement, recordAccountMovement } from './application/movementLifecycle';
+import { nextStatus, statusOf } from './domain/movementLifecycle';
 import jsPDF from 'jspdf';
 import {
   isCreditCardAccount,
@@ -8,8 +10,6 @@ import {
   getLoanMetrics,
   validateCreditCardCreation,
   validateLoanCreation,
-  calculateCreditCardMovement,
-  calculateLoanMovement,
   calculateFinancialSummary,
   runFinancialDomainTests
 } from './utils/financialDomain';
@@ -2746,10 +2746,7 @@ export default function App() {
 
     try {
       setOcrLoading(true);
-      const nuevoSaldo = calculateUpdatedAccountBalance(targetAccount.saldo, ocrResult.value, 'egreso', targetAccount.tipo);
-
-      // 1. Agregar movimiento contable en Firestore
-      await addDoc(collection(db, 'usuarios', currentUser.uid, 'movimientos'), {
+      await recordAccountMovement(db, currentUser.uid, encryptionKey, {
         monto: ocrResult.value,
         tipo: 'egreso',
         categoria: ocrResult.place.toLowerCase().includes('estación') ? 'Transporte' : 'Alimentación',
@@ -2767,10 +2764,6 @@ export default function App() {
         date: new Date(ocrResult.date).toISOString()
       });
 
-      // 2. Actualizar el saldo de la cuenta
-      const accRef = doc(db, 'usuarios', currentUser.uid, 'cuentas', accountId);
-      await updateDoc(accRef, { saldo: nuevoSaldo });
-
       toast.success(`Gasto de $${ocrResult.value.toLocaleString('es-CO')} registrado exitosamente en la cuenta ${targetAccount.nombre}.`);
       
       // Limpiar estados de OCR
@@ -2779,7 +2772,7 @@ export default function App() {
       setOcrResult(null);
     } catch (error) {
       console.error("Error al registrar movimiento OCR:", error);
-      handleFirestoreError(error, OperationType.WRITE, `usuarios/${currentUser.uid}/movimientos`);
+      toast.error(error instanceof Error ? error.message : 'No fue posible registrar el movimiento.');
     } finally {
       setOcrLoading(false);
     }
@@ -3808,15 +3801,7 @@ export default function App() {
         return;
       }
 
-      const nuevoSaldo = calculateUpdatedAccountBalance(
-        targetAccount.saldo,
-        parsedAmount,
-        txType,
-        targetAccount.tipo
-      );
-
-      // 1. Agregar movimiento contable en Firestore
-      await addDoc(collection(db, 'usuarios', currentUser.uid, 'movimientos'), {
+      await recordAccountMovement(db, currentUser.uid, encryptionKey, {
         monto: parsedAmount,
         tipo: txType === 'income' ? 'ingreso' : 'egreso',
         categoria: txCategory,
@@ -3834,59 +3819,26 @@ export default function App() {
         date: new Date().toISOString()
       });
 
-      // 2. Actualizar el saldo de la cuenta de origen/destino
-      const accRef = doc(db, 'usuarios', currentUser.uid, 'cuentas', targetAccountId);
-      await updateDoc(accRef, { saldo: nuevoSaldo });
-
-      // Sincronizar saldo de cuenta con la deuda asociada
-      await syncAccountDebtBalance(currentUser.uid, targetAccountId, nuevoSaldo);
-
       toast.success('Movimiento registrado con éxito.');
       // Limpiar formulario
       setTxAmount('');
       setTxDescription('');
     } catch (error) {
       console.error("Error al guardar la transacción:", error);
-      handleFirestoreError(error, OperationType.WRITE, `usuarios/${currentUser.uid}/movimientos`);
+      toast.error(error instanceof Error ? error.message : 'No fue posible registrar el movimiento.');
     } finally {
       setTxLoading(false);
     }
   };
 
-  // Eliminar transacción de Firestore
+  // El saldo, movimiento y auditoría se modifican en una sola transacción.
   const handleDeleteTransaction = async (id: string) => {
     if (!currentUser) return;
     try {
-      // 1. Obtener la transacción antes de eliminarla para restaurar el saldo de la cuenta si está asociada
-      const txRef = doc(db, 'usuarios', currentUser.uid, 'movimientos', id);
-      const txSnap = await getDocFromServer(txRef);
-      if (txSnap.exists()) {
-        const txData = txSnap.data();
-        const accId = txData.accountId || txData.cuentaId;
-        const monto = txData.monto !== undefined ? txData.monto : (txData.amount || 0);
-        const tipo = txData.tipo !== undefined ? txData.tipo : (txData.type || 'egreso');
-        
-        if (accId) {
-          const accRef = doc(db, 'usuarios', currentUser.uid, 'cuentas', accId);
-          const accSnap = await getDocFromServer(accRef);
-          if (accSnap.exists()) {
-            const accData = accSnap.data();
-            // Deshacer la operación
-            const isIncome = tipo === 'ingreso' || tipo === 'income';
-            const undoType = isIncome ? 'egreso' : 'ingreso';
-            const nuevoSaldo = calculateUpdatedAccountBalance(accData.saldo, monto, undoType, accData.tipo);
-            await updateDoc(accRef, { saldo: nuevoSaldo });
-
-            // Sincronizar saldo de cuenta con la deuda asociada
-            await syncAccountDebtBalance(currentUser.uid, accId, nuevoSaldo);
-          }
-        }
-      }
-
-      await deleteDoc(doc(db, 'usuarios', currentUser.uid, 'movimientos', id));
+      const result = await mutateMovement(db, currentUser.uid, encryptionKey, id, { kind: 'delete' });
+      if (result.changed) toast.success('Movimiento eliminado y saldo reconciliado.');
     } catch (error) {
-      console.error("Error eliminando transacción:", error);
-      handleFirestoreError(error, OperationType.DELETE, `usuarios/${currentUser.uid}/movimientos/${id}`);
+      toast.error(error instanceof Error ? error.message : 'Error al eliminar el movimiento.');
     }
   };
 
@@ -4083,33 +4035,7 @@ export default function App() {
       const targetAccount = accounts.find(a => a.id === selectedAccountId);
       if (!targetAccount) throw new Error("Account not found");
 
-      if (isCreditCardAccount(targetAccount)) {
-        const m = getCreditCardMetrics(targetAccount);
-        const res = calculateCreditCardMovement(m.usedCredit, m.creditLimit, parsedAmount, actTxType);
-        if (!res.valid) {
-          toast.error(res.error || 'Operación no permitida para la tarjeta de crédito.');
-          setActTxLoading(false);
-          return;
-        }
-      } else if (isLoanAccount(targetAccount)) {
-        const lm = getLoanMetrics(targetAccount);
-        const res = calculateLoanMovement(lm.originalDebt, lm.paidAmount, lm.outstandingBalance, parsedAmount, actTxType);
-        if (!res.valid) {
-          toast.error(res.error || 'Operación no permitida para el préstamo.');
-          setActTxLoading(false);
-          return;
-        }
-      }
-
-      const nuevoSaldo = calculateUpdatedAccountBalance(
-        targetAccount.saldo,
-        parsedAmount,
-        actTxType,
-        targetAccount.tipo
-      );
-
-      // 1. Guardar movimiento
-      await addDoc(collection(db, 'usuarios', currentUser.uid, 'movimientos'), {
+      await recordAccountMovement(db, currentUser.uid, encryptionKey, {
         monto: parsedAmount,
         tipo: actTxType === 'income' ? 'ingreso' : 'egreso',
         categoria: actTxCategory,
@@ -4125,23 +4051,6 @@ export default function App() {
         date: new Date().toISOString()
       });
 
-      // 2. Actualizar saldo
-      const accRef = doc(db, 'usuarios', currentUser.uid, 'cuentas', selectedAccountId);
-      if (isLoanAccount(targetAccount)) {
-        const lm = getLoanMetrics(targetAccount);
-        const res = calculateLoanMovement(lm.originalDebt, lm.paidAmount, lm.outstandingBalance, parsedAmount, actTxType);
-        await updateDoc(accRef, {
-          saldo: res.newOutstandingBalance,
-          paidAmount: res.newPaidAmount,
-          originalDebtAmount: res.newOriginalDebt
-        });
-      } else {
-        await updateDoc(accRef, { saldo: nuevoSaldo });
-      }
-
-      // Sincronizar saldo de cuenta con la deuda asociada
-      await syncAccountDebtBalance(currentUser.uid, selectedAccountId, nuevoSaldo);
-
       toast.success('Transacción registrada con éxito.');
       // Limpiar campos
       setActTxAmount('');
@@ -4149,7 +4058,7 @@ export default function App() {
       setShowAddAccountTxModal(false);
     } catch (err) {
       console.error("Error running account transaction:", err);
-      handleFirestoreError(err, OperationType.WRITE, `usuarios/${currentUser.uid}/movimientos`);
+      toast.error(err instanceof Error ? err.message : 'No fue posible registrar el movimiento.');
     } finally {
       setActTxLoading(false);
     }
@@ -4226,59 +4135,19 @@ export default function App() {
     }
   };
 
-  // Alternar o cambiar el estado de Conciliación de un movimiento
+  // La vista solicita una transición explícita; el servicio verifica el estado persistido.
   const handleToggleReconciliation = async (txId: string, currentStatus?: string) => {
     if (!currentUser) return;
-    const statuses: ('pendiente' | 'conciliado' | 'anulado')[] = ['pendiente', 'conciliado', 'anulado'];
-    const cur = (currentStatus as any) || 'conciliado';
-    const nextIdx = (statuses.indexOf(cur) + 1) % statuses.length;
-    const nextStatus = statuses[nextIdx];
-
     try {
-      const txRef = doc(db, 'usuarios', currentUser.uid, 'movimientos', txId);
-      const txSnap = await getDocFromServer(txRef);
-      if (txSnap.exists()) {
-        const txData = txSnap.data();
-        const accId = txData.accountId || txData.cuentaId;
-        const monto = txData.monto !== undefined ? txData.monto : (txData.amount || 0);
-        const tipo = txData.tipo !== undefined ? txData.tipo : (txData.type || 'egreso');
-
-        if (accId) {
-          const accRef = doc(db, 'usuarios', currentUser.uid, 'cuentas', accId);
-          const accSnap = await getDocFromServer(accRef);
-          if (accSnap.exists()) {
-            const accData = accSnap.data();
-            let nuevoSaldo = accData.saldo;
-
-            if (cur !== 'anulado' && nextStatus === 'anulado') {
-              const isIncome = tipo === 'ingreso' || tipo === 'income';
-              const undoType = isIncome ? 'egreso' : 'ingreso';
-              nuevoSaldo = calculateUpdatedAccountBalance(accData.saldo, monto, undoType, accData.tipo);
-            } else if (cur === 'anulado' && nextStatus !== 'anulado') {
-              nuevoSaldo = calculateUpdatedAccountBalance(accData.saldo, monto, tipo, accData.tipo);
-            }
-
-            if (nuevoSaldo !== accData.saldo) {
-              await updateDoc(accRef, { saldo: nuevoSaldo });
-              await syncAccountDebtBalance(currentUser.uid, accId, nuevoSaldo);
-            }
-          }
-        }
+      const expected = statusOf(currentStatus);
+      const target = nextStatus(expected);
+      const result = await mutateMovement(db, currentUser.uid, encryptionKey, txId, { kind: 'transition', expected, target });
+      if (result.changed) {
+        const labels = { conciliado: 'CONCILIADO', pendiente: 'PENDIENTE', anulado: 'ANULADO' };
+        toast.success(`Movimiento marcado como: ${labels[target]}`);
       }
-
-      await updateDoc(txRef, {
-        reconciliationStatus: nextStatus,
-        estadoConciliacion: nextStatus
-      });
-      const labels = {
-        conciliado: '✔️ CONCILIADO',
-        pendiente: '🟡 PENDIENTE',
-        anulado: '🚫 ANULADO'
-      };
-      toast.success(`Movimiento marcado como: ${labels[nextStatus]}`);
-    } catch (err) {
-      console.error('Error al actualizar estado de conciliación:', err);
-      toast.error('Error al actualizar estado de conciliación');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Error al actualizar el estado de conciliación.');
     }
   };
 
@@ -4477,17 +4346,10 @@ export default function App() {
           throw new Error("Cuenta no encontrada.");
         }
 
-        const nuevoSaldo = calculateUpdatedAccountBalance(
-          targetAccount.saldo,
-          parsedAmount,
-          newTxType,
-          targetAccount.tipo
-        );
-
         const finalDesc = desc || (newTxType === 'income' ? 'Ingreso Registrado' : 'Gasto Registrado');
 
         // Guardar movimiento
-        await addDoc(collection(db, 'usuarios', currentUser.uid, 'movimientos'), {
+        await recordAccountMovement(db, currentUser.uid, encryptionKey, {
           monto: parsedAmount,
           tipo: newTxType === 'income' ? 'ingreso' : 'egreso',
           categoria: newTxCategory,
@@ -4507,12 +4369,6 @@ export default function App() {
           ...advancedMeta
         });
 
-        // Actualizar saldo
-        const accRef = doc(db, 'usuarios', currentUser.uid, 'cuentas', newTxAccountId);
-        await updateDoc(accRef, { saldo: nuevoSaldo });
-
-        // Sincronizar saldo de cuenta con la deuda asociada
-        await syncAccountDebtBalance(currentUser.uid, newTxAccountId, nuevoSaldo);
       }
 
       // Si se marcó como favorito, agregar a accesos rápidos
@@ -4536,7 +4392,7 @@ export default function App() {
       toast.success('Movimiento registrado con éxito.');
     } catch (err) {
       console.error("Error al registrar movimiento:", err);
-      handleFirestoreError(err, OperationType.WRITE, `usuarios/${currentUser.uid}/movimientos`);
+      toast.error(err instanceof Error ? err.message : 'No fue posible registrar el movimiento.');
     } finally {
       setNewTxLoading(false);
     }
