@@ -134,7 +134,6 @@ import {
   orderBy,
   getDocFromServer,
   updateDoc as firestoreUpdateDoc,
-  setDoc as firestoreSetDoc,
   where,
   getDocs,
   getDocsFromServer
@@ -1275,61 +1274,14 @@ export default function App() {
 
   // Auxiliar para validación de acceso según reglas de negocio (C7, C8)
   const checkUserAuthorization = async (user: User): Promise<boolean> => {
-    const email = user.email || '';
-    
-    // Lista de correos autorizados por defecto
-    const alwaysAllowedEmails = [
-      'diegofe21605@gmail.com',
-      'test@demo.com',
-      'admin@contabilidapp.com'
-    ];
-    
-    // Dominios autorizados por defecto (ej. gmail, corporativos)
-    const allowedDomains = [
-      'gmail.com',
-      'contabilidapp.com'
-    ];
-    
-    const domain = email.split('@')[1]?.toLowerCase();
-    
+    // Only a trusted administrator can provision or change this document.
+    // Missing access, malformed flags and network failures deny access.
     try {
-      const accesoDocRef = doc(db, 'usuarios', user.uid, 'configuracion', 'acceso');
-      const accesoSnap = await getDocFromServer(accesoDocRef);
-      
-      if (accesoSnap.exists()) {
-        const accesoData = accesoSnap.data();
-        if (accesoData.active === false || accesoData.authorized === false) {
-          return false;
-        }
-        return true;
-      } else {
-        const isEmailAllowed = alwaysAllowedEmails.includes(email.toLowerCase()) || allowedDomains.includes(domain);
-        
-        if (!isEmailAllowed) {
-          await firestoreSetDoc(accesoDocRef, {
-            email: email,
-            active: false,
-            authorized: false,
-            role: 'unauthorized',
-            fechaCreacion: new Date().toISOString()
-          });
-          return false;
-        }
-        
-        await firestoreSetDoc(accesoDocRef, {
-          email: email,
-          active: true,
-          authorized: true,
-          role: 'user',
-          fechaCreacion: new Date().toISOString()
-        });
-        return true;
-      }
-    } catch (err) {
-      console.error("Error al validar autorización del usuario:", err);
-      if (alwaysAllowedEmails.includes(email.toLowerCase()) || allowedDomains.includes(domain)) {
-        return true;
-      }
+      const snapshot = await getDocFromServer(doc(db, 'access_control', user.uid));
+      const access = snapshot.data();
+      return snapshot.exists() && access?.active === true && access?.authorized === true;
+    } catch (error) {
+      console.error('No se pudo verificar la autorizacion:', error);
       return false;
     }
   };
