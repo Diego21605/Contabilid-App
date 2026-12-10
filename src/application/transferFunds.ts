@@ -1,5 +1,6 @@
 import { collection, doc, runTransaction, type Firestore, type DocumentData, type DocumentReference } from 'firebase/firestore';
 import { decryptDoc, encryptDoc } from '../security';
+import { moneyCents, signedImpact } from '../domain/movementLifecycle';
 import { planTransfer, type TransferAccount, type AccountPatch } from '../domain/transfer';
 
 export interface TransferRequest {
@@ -35,6 +36,8 @@ export async function transferFunds(db: Firestore, uid: string, key: CryptoKey |
     const [outSnap, inSnap, sourceSnap, targetSnap] = await Promise.all([
       transaction.get(outRef), transaction.get(inRef), transaction.get(sourceRef), transaction.get(targetRef),
     ]);
+    const deleted = await transaction.get(doc(db, 'usuarios', uid, 'historial_movimientos', 'deleted-transfer-' + operationId));
+    if (deleted.exists()) throw new Error('La transferencia ya fue eliminada; utiliza una nueva operación.');
     if (outSnap.exists() || inSnap.exists()) {
       if (!outSnap.exists() || !inSnap.exists()) throw new Error('Transferencia previa incompleta; requiere conciliacion.');
       const [out, incoming] = await Promise.all([decryptDoc(outSnap.data(), key), decryptDoc(inSnap.data(), key)]);
@@ -70,8 +73,11 @@ export async function transferFunds(db: Firestore, uid: string, key: CryptoKey |
     const movement = (outgoing: boolean) => {
       const accountId = outgoing ? request.sourceId : request.targetId;
       const other = outgoing ? targetData : sourceData;
+      const account = outgoing ? sourceData : targetData;
+      const accountPatch = outgoing ? plan.source : plan.target;
+      const accountImpact = signedImpact(moneyCents(request.amount, 'Monto'), outgoing ? 'expense' : 'income', account.tipo, accountPatch.originalDebtAmount !== undefined);
       const description = request.description + (outgoing ? ' (Enviado a ' : ' (Recibido de ') + (other.nombre ?? 'Cuenta') + ')';
-      return { ...request.metadata, transferId: operationId, accountId, cuentaId: accountId,
+      return { ...request.metadata, transferId: operationId, accountImpact, accountId, cuentaId: accountId,
         monto: request.amount, amount: request.amount, tipo: outgoing ? 'egreso' : 'ingreso', type: outgoing ? 'expense' : 'income',
         categoria: 'Transferencia', category: 'Transferencia', descripcion: description, description,
         fecha: request.date, date: request.dateISO, fechaCreacion: createdAt };
