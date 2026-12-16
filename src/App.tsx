@@ -2680,7 +2680,7 @@ export default function App() {
       setOcrPreviewUrl(previewUrl);
 
       const extraction = await extractReceipt(file);
-      if (!extraction.success) {
+      if (extraction.success === false) {
         setOcrError(extraction.error);
         return;
       }
