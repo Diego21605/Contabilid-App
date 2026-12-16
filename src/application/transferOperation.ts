@@ -27,7 +27,11 @@ export function clearPendingTransferOperationId(
   scope: TransferFormScope,
   storage: TransferOperationStorage = globalThis.sessionStorage
 ): void {
-  storage.removeItem(storageKey(uid, scope));
+  try {
+    storage.removeItem(storageKey(uid, scope));
+  } catch {
+    // A stale key can only cause a safe idempotent replay; cleanup must not hide a committed transfer.
+  }
 }
 
 const AMBIGUOUS_FIRESTORE_CODES = new Set([
