@@ -139,8 +139,7 @@ import {
   updateDoc as firestoreUpdateDoc,
   where,
   getDocs,
-  getDocsFromServer,
-  runTransaction
+  getDocsFromServer
 } from 'firebase/firestore';
 import { auth, db, OperationType, handleFirestoreError } from './firebase';
 import { 
