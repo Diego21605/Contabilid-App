@@ -140,8 +140,7 @@ import {
   updateDoc as firestoreUpdateDoc,
   where,
   getDocs,
-  getDocsFromServer,
-  writeBatch
+  getDocsFromServer
 } from 'firebase/firestore';
 import { auth, db, OperationType, handleFirestoreError } from './firebase';
 import { 
@@ -155,7 +154,8 @@ import {
   secureSetDoc, 
   secureUpdateDoc 
 } from './security';
-import { BACKUP_COLLECTIONS, decryptBackup, encryptBackup, type UserBackupPayload } from './application/backupEncryption';
+import { decryptBackup, encryptBackup, type UserBackupPayload } from './application/backupEncryption';
+import { BackupRestoreError, collectUserBackup, restoreUserBackup } from './application/userBackup';
 import KeyEnvelopeSetup from './security/KeyEnvelopeSetup';
 import LegacyDataMigrationPanel from './security/LegacyDataMigrationPanel';
 import { Chart as ChartJS, registerables } from 'chart.js';
@@ -1251,33 +1251,7 @@ export default function App() {
     }
 
     try {
-      const entries = await Promise.all(BACKUP_COLLECTIONS.map(async (collectionName) => {
-        const snapshot = await getDocsFromServer(collection(db, 'usuarios', currentUser.uid, collectionName));
-        const documents = await Promise.all(snapshot.docs.map(async (snapshotDoc) => {
-          const data = await decryptDoc(snapshotDoc.data(), encryptionKey);
-          const cleanData = { ...data };
-          delete cleanData.id;
-          return { id: snapshotDoc.id, data: cleanData };
-        }));
-        return [collectionName, documents] as const;
-      }));
-      const collections = Object.fromEntries(entries) as UserBackupPayload['collections'];
-      const preferencesSnapshot = await getDocFromServer(doc(db, 'usuarios', currentUser.uid, 'configuracion', 'preferencias'));
-      let preferences: UserBackupPayload['preferences'] = null;
-      if (preferencesSnapshot.exists()) {
-        const data = await decryptDoc(preferencesSnapshot.data(), encryptionKey);
-        const cleanData = { ...data };
-        delete cleanData.id;
-        preferences = { id: 'preferencias', data: cleanData };
-      }
-
-      const payload: UserBackupPayload = {
-        schemaVersion: 1,
-        uid: currentUser.uid,
-        exportedAt: new Date().toISOString(),
-        collections,
-        preferences
-      };
+      const payload = await collectUserBackup(db, currentUser.uid, encryptionKey);
       const encryptedBackup = await encryptBackup(payload, backupExportPassword);
       const blob = new Blob([JSON.stringify(encryptedBackup)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
@@ -1319,34 +1293,8 @@ export default function App() {
   const handleRestoreBackup = async () => {
     if (!restoreBackupPreview || !currentUser || !encryptionKey) return;
     setRestoreLoading(true);
-    let restoredCount = 0;
     try {
-      for (const collectionName of BACKUP_COLLECTIONS) {
-        const records = restoreBackupPreview.collections[collectionName];
-        for (let offset = 0; offset < records.length; offset += 400) {
-          const batch = writeBatch(db);
-          const chunk = records.slice(offset, offset + 400);
-          for (const record of chunk) {
-            const data = { ...record.data };
-            delete data.id;
-            const encryptedData = await encryptDoc(data, encryptionKey);
-            batch.set(doc(db, 'usuarios', currentUser.uid, collectionName, record.id), encryptedData);
-          }
-          await batch.commit();
-          restoredCount += chunk.length;
-        }
-      }
-
-      if (restoreBackupPreview.preferences) {
-        const preferences = { ...restoreBackupPreview.preferences.data };
-        delete preferences.id;
-        const encryptedPreferences = await encryptDoc(preferences, encryptionKey);
-        const batch = writeBatch(db);
-        batch.set(doc(db, 'usuarios', currentUser.uid, 'configuracion', 'preferencias'), encryptedPreferences);
-        await batch.commit();
-        restoredCount += 1;
-      }
-
+      const restoredCount = await restoreUserBackup(db, currentUser.uid, encryptionKey, restoreBackupPreview);
       toast.success('Respaldo restaurado: ' + restoredCount + ' elementos.');
       setIsRestoreCenterOpen(false);
       setRestoreFileJSON(null);
@@ -1354,6 +1302,7 @@ export default function App() {
       setRestoreBackupPreview(null);
     } catch (error) {
       console.error('La restauración del respaldo no se completó:', error);
+      const restoredCount = error instanceof BackupRestoreError ? error.restoredCount : 0;
       toast.error('La restauración se detuvo después de ' + restoredCount + ' documentos. Puedes repetirla; conserva los mismos identificadores.');
     } finally {
       setRestoreLoading(false);
