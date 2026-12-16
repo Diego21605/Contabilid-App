@@ -6,7 +6,7 @@ import { mutateMovement, recordAccountMovement } from './application/movementLif
 import { executeAutomaticDebit, payDebt, updateLinkedDebt } from './application/financialOperations';
 import { createAccountWithOpening, migrateTrackedOpeningMovements, previewBalance, applyBalancePreview } from './application/recalculateBalance';
 import { nextStatus, statusOf } from './domain/movementLifecycle';
-import { addFinancialDays, dateOnlyToUtcIso, getFinancialDateKey, getFinancialMonthKey, getFinancialMonthKeyAtOffset, getFinancialWeekStartKey, getMovementDateKey, normalizeUtcTimestamp } from './domain/financialDate';
+import { addFinancialDays, dateOnlyToUtcIso, differenceInFinancialDays, getFinancialDateKey, getFinancialMonthKey, getFinancialMonthKeyAtOffset, getFinancialWeekStartKey, getMovementDateKey, normalizeUtcTimestamp } from './domain/financialDate';
 import { accountBalanceDelta, isAccountExpense, isAccountIncome, isFinancialExpense, isFinancialIncome, isInternalTransfer, isOpeningMovement, sumFinancialExpense, sumFinancialIncome } from './domain/financialActivity';
 import jsPDF from 'jspdf';
 import {
@@ -7742,9 +7742,8 @@ export class DashboardComponent {
                       } else {
                         let daysInactive = 0;
                         if (transactions[0].date) {
-                          const lastDate = new Date(transactions[0].date);
-                          const diffMs = Math.abs(now.getTime() - lastDate.getTime());
-                          daysInactive = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+                          const lastDateKey = getMovementDateKey(transactions[0].fecha, transactions[0].date);
+                          daysInactive = Math.max(0, differenceInFinancialDays(lastDateKey, getFinancialDateKey(now)));
                         }
                         if (daysInactive >= 3) {
                           smartAlertsList.push({
@@ -8168,11 +8167,9 @@ export class DashboardComponent {
 
                             {/* 📂 Distribución de Categorías (Este Mes) */}
                             {(() => {
-                              const gastosMesTxs = transactions.filter(t => {
-                                if (!t.date || t.type !== 'expense') return false;
-                                const d = new Date(t.date);
-                                return d.getFullYear() === thisYear && d.getMonth() === thisMonth;
-                              });
+                              const gastosMesTxs = transactions.filter(t =>
+                                t.type === 'expense' && getMovementDateKey(t.fecha, t.date).slice(0, 7) === currentMonthKey
+                              );
 
                               const totalGastosMes = gastosMesTxs.reduce((sum, t) => sum + t.amount, 0);
 
@@ -8670,18 +8667,22 @@ export class DashboardComponent {
                         const validAccTransactions = accTransactions.filter(t => (t as any).reconciliationStatus !== 'anulado');
 
                         // 1. Historial de Saldo en esta Cuenta (Hoy, Hace 30 Días, Hace 6 Meses)
-                        const now = new Date();
-                        const date30Ago = new Date();
-                        date30Ago.setDate(now.getDate() - 30);
-                        const date180Ago = new Date();
-                        date180Ago.setDate(now.getDate() - 180);
+                        const todayDateKey = getFinancialDateKey(new Date());
+                        const date30AgoKey = addFinancialDays(todayDateKey, -30);
+                        const date180AgoKey = addFinancialDays(todayDateKey, -180);
 
-                        const txs30Days = validAccTransactions.filter(t => t.date && new Date(t.date) >= date30Ago);
+                        const txs30Days = validAccTransactions.filter(t => {
+                          const txDateKey = getMovementDateKey(t.fecha, t.date);
+                          return txDateKey >= date30AgoKey && txDateKey <= todayDateKey;
+                        });
                         const accountType = selectedAcc.tipo === 'deuda' ? 'deuda' : 'credito';
                         const net30Days = txs30Days.reduce((sum, t) => sum + accountBalanceDelta(t, accountType), 0);
                         const saldo30Ago = selectedAcc.saldo - net30Days;
 
-                        const txs180Days = validAccTransactions.filter(t => t.date && new Date(t.date) >= date180Ago);
+                        const txs180Days = validAccTransactions.filter(t => {
+                          const txDateKey = getMovementDateKey(t.fecha, t.date);
+                          return txDateKey >= date180AgoKey && txDateKey <= todayDateKey;
+                        });
                         const net180Days = txs180Days.reduce((sum, t) => sum + accountBalanceDelta(t, accountType), 0);
                         const saldo180Ago = selectedAcc.saldo - net180Days;
 
@@ -8693,13 +8694,11 @@ export class DashboardComponent {
 
                         // 3. Puntos para Balance Diario (últimos 14 días)
                         const dailyPoints = Array.from({ length: 14 }).map((_, idx) => {
-                          const d = new Date();
-                          d.setDate(d.getDate() - (13 - idx));
-                          const dateStr = getFinancialDateKey(d);
-                          const dayNum = d.getDate();
-                          const monthShort = d.toLocaleDateString('es-ES', { month: 'short' });
+                          const dateStr = addFinancialDays(todayDateKey, idx - 13);
+                          const [year, month, day] = dateStr.split('-').map(Number);
+                          const monthShort = new Date(Date.UTC(year, month - 1, day, 12)).toLocaleDateString('es-CO', { month: 'short', timeZone: 'UTC' });
                           
-                          const txsAfter = validAccTransactions.filter(t => t.date && new Date(t.date) > d);
+                          const txsAfter = validAccTransactions.filter(t => getMovementDateKey(t.fecha, t.date) > dateStr);
                           const netAfter = txsAfter.reduce((sum, t) => sum + accountBalanceDelta(t, accountType), 0);
                           const dayBalance = selectedAcc.saldo - netAfter;
 
