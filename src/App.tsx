@@ -7,6 +7,7 @@ import { localDateKey, planRecurringDates, type RecurrenceFrequency } from './do
 import { executeAutomaticDebit, payDebt, updateLinkedDebt } from './application/financialOperations';
 import { createAccountWithOpening, migrateTrackedOpeningMovements, previewBalance, applyBalancePreview } from './application/recalculateBalance';
 import { nextStatus, statusOf } from './domain/movementLifecycle';
+import { validateReceiptImage } from './domain/receiptOcr';
 import { addFinancialDays, differenceInFinancialDays, getFinancialDateKey, getFinancialMonthKey, getFinancialMonthKeyAtOffset, getFinancialWeekStartKey, getMovementDateKey, normalizeUtcTimestamp } from './domain/financialDate';
 import { accountBalanceDelta, isAccountExpense, isAccountIncome, isFinancialExpense, isFinancialIncome, isInternalTransfer, isOpeningMovement, sumFinancialExpense, sumFinancialIncome } from './domain/financialActivity';
 import jsPDF from 'jspdf';
@@ -531,6 +532,7 @@ export default function App() {
   const [ocrFile, setOcrFile] = useState<File | null>(null);
   const [ocrPreviewUrl, setOcrPreviewUrl] = useState<string | null>(null);
   const [ocrLoading, setOcrLoading] = useState(false);
+  const [ocrError, setOcrError] = useState<string | null>(null);
   const [ocrResult, setOcrResult] = useState<{
     place: string;
     date: string;
@@ -2655,59 +2657,34 @@ export default function App() {
     reader.readAsDataURL(file);
   };
 
-  // Escanear recibo / ticket simulado con OCR inteligente
+  // Previsualiza el recibo y falla explícitamente hasta configurar un extractor real.
   const handleOcrUpload = async (file: File) => {
     if (!currentUser) return;
     setOcrLoading(true);
     setOcrResult(null);
+    setOcrError(null);
+    setOcrPreviewUrl(null);
 
-    // Guardar vista previa
+    const validationError = validateReceiptImage(file.type, file.size);
+    if (validationError) {
+      setOcrError(validationError);
+      setOcrLoading(false);
+      return;
+    }
+
     const reader = new FileReader();
-    reader.onloadend = () => {
-      setOcrPreviewUrl(reader.result as string);
+    reader.onload = () => {
+      if (typeof reader.result === 'string') setOcrPreviewUrl(reader.result);
+    };
+    reader.onerror = () => {
+      setOcrError('No se pudo leer el archivo seleccionado.');
     };
     reader.readAsDataURL(file);
 
-    // Simular retraso de procesamiento OCR / modelo inteligente de Gemini
-    await new Promise((resolve) => setTimeout(resolve, 1800));
-
-    // Generar un resultado aleatorio pero realista
-    const sampleResults = [
-      {
-        place: "Éxito S.A.",
-        date: "2026-07-02",
-        value: 42500,
-        products: [
-          { name: "Combo Hamburguesa Especial", qty: 1, price: 25000 },
-          { name: "Gaseosa 350ml", qty: 1, price: 4500 },
-          { name: "Porción de Papas Fritas", qty: 1, price: 8000 },
-          { name: "Helado de Copa", qty: 1, price: 5000 }
-        ]
-      },
-      {
-        place: "D1 Súper Mercados",
-        date: "2026-07-02",
-        value: 28400,
-        products: [
-          { name: "Leche Entera 1L", qty: 3, price: 4200 },
-          { name: "Pan Tajado Familiar", qty: 1, price: 5800 },
-          { name: "Queso Doble Crema", qty: 1, price: 10000 }
-        ]
-      },
-      {
-        place: "Estación Terpel",
-        date: "2026-07-01",
-        value: 65000,
-        products: [
-          { name: "Combustible Corriente", qty: 1, price: 65000 }
-        ]
-      }
-    ];
-
-    const chosen = sampleResults[Math.floor(Math.random() * sampleResults.length)];
-    setOcrResult(chosen);
+    setOcrError('La extracción OCR real aún no está configurada. El recibo no se registró y no se generaron datos.');
     setOcrLoading(false);
   };
+
 
   // Registrar transacción generada desde el escáner OCR
   const handleRegisterOcrMovement = async (accountId: string) => {
@@ -2749,6 +2726,7 @@ export default function App() {
       setOcrFile(null);
       setOcrPreviewUrl(null);
       setOcrResult(null);
+      setOcrError(null);
     } catch (error) {
       console.error("Error al registrar movimiento OCR:", error);
       toast.error(error instanceof Error ? error.message : 'No fue posible registrar el movimiento.');
@@ -6965,7 +6943,7 @@ export class DashboardComponent {
                             <Sparkles className="w-5 h-5 text-emerald-400 animate-pulse" />
                             Escáner de Recibos OCR
                           </h3>
-                          <p className="text-xs text-slate-400 mt-1">Sube la foto de una factura de compra. El modelo extraerá los datos automáticamente.</p>
+                          <p className="text-xs text-slate-400 mt-1">El escáner solo registrará datos después de una extracción real y de que revises el resultado.</p>
                         </div>
 
                         {/* File Upload Zone */}
@@ -6974,7 +6952,7 @@ export class DashboardComponent {
                           onClick={() => {
                             const fileInput = document.createElement('input');
                             fileInput.type = 'file';
-                            fileInput.accept = 'image/*';
+                            fileInput.accept = 'image/jpeg,image/png,image/webp';
                             fileInput.onchange = (e) => {
                               const files = (e.target as HTMLInputElement).files;
                               if (files && files.length > 0) {
@@ -6987,8 +6965,8 @@ export class DashboardComponent {
                         >
                           <div className="flex flex-col items-center gap-2 text-slate-500 group-hover:text-slate-300">
                             <Sparkles className="w-8 h-8 text-slate-600 stroke-[1.5] group-hover:text-emerald-400 transition-all" />
-                            <p className="text-xs font-bold text-slate-400">Seleccionar o arrastrar imagen</p>
-                            <p className="text-[10px] text-slate-500">Formato JPG, PNG (Simulador de OCR)</p>
+                            <p className="text-xs font-bold text-slate-400">Seleccionar recibo JPG, PNG o WebP</p>
+                            <p className="text-[10px] text-slate-500">Hasta 10 MB. No se registran datos si la lectura falla.</p>
                           </div>
                         </div>
 
@@ -7006,7 +6984,17 @@ export class DashboardComponent {
                     <div className="lg:col-span-7 flex flex-col gap-4">
                       
                       {/* Mostrar panel OCR si hay resultado */}
-                      {ocrResult ? (
+                      {ocrError ? (
+                        <div className="bg-amber-500/5 border border-amber-500/20 rounded-2xl p-6 shadow-xl flex flex-col gap-4">
+                          <div>
+                            <h4 className="font-bold text-amber-300 text-xs tracking-wider uppercase">No se pudo extraer la factura</h4>
+                            <p className="text-sm text-slate-300 mt-2">{ocrError}</p>
+                          </div>
+                          {ocrPreviewUrl && (
+                            <img src={ocrPreviewUrl} alt="Vista previa del recibo seleccionado" className="max-h-80 w-auto max-w-full rounded-xl object-contain self-start" />
+                          )}
+                        </div>
+                      ) : ocrResult ? (
                         <div className="bg-white/5 border border-white/10 rounded-2xl p-6 shadow-xl flex flex-col gap-5">
                           <div className="flex justify-between items-center border-b border-white/5 pb-2">
                             <h4 className="font-bold text-white text-xs tracking-wider uppercase">Resultado de Extracción Inteligente</h4>
