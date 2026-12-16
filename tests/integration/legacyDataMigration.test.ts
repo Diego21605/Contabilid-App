@@ -29,10 +29,12 @@ test('legacy inventory is private and migration resumes without changing malform
     const plaintext = { saldo: 123, nombre: 'plain', accountId: 'account-2' };
     const encrypted = await encryptDoc({ saldo: 456, nombre: 'aes', accountId: 'account-3' }, key);
     const mixed = { encryptedData: 'not-base64', iv: 'fallback_iv', isEncrypted: true };
+    const queuedPlaintext = { saldo: 789, nombre: 'queued', accountId: 'account-4' };
     await setDoc(doc(records, 'a-fallback'), fallback);
     await setDoc(doc(records, 'b-plaintext'), plaintext);
     await setDoc(doc(records, 'c-encrypted'), encrypted);
     await setDoc(doc(records, 'd-mixed'), mixed);
+    await setDoc(doc(records, 'e-plaintext'), queuedPlaintext);
 
     assert.equal(classifyLegacyDocument(fallback), 'legacy-base64');
     assert.equal(classifyLegacyDocument(plaintext), 'plaintext');
@@ -41,7 +43,7 @@ test('legacy inventory is private and migration resumes without changing malform
 
     const inventory = await scanLegacyDocuments(db, uid, ['cuentas']);
     assert.deepEqual(inventory.collections.cuentas, {
-      scanned: 4, legacyBase64: 1, plaintext: 1, encrypted: 1, mixedOrInvalid: 1
+      scanned: 5, legacyBase64: 1, plaintext: 2, encrypted: 1, mixedOrInvalid: 1
     });
     assert.equal(JSON.stringify(inventory).includes('nombre'), false);
     assert.equal(JSON.stringify(inventory).includes('account-1'), false);
@@ -53,7 +55,7 @@ test('legacy inventory is private and migration resumes without changing malform
 
     const resumed = await migrateLegacyDocuments(db, uid, key, { collections: ['cuentas'] });
     assert.equal(resumed.complete, true);
-    assert.equal(resumed.migrated, 0);
+    assert.equal(resumed.migrated, 1);
     assert.equal(resumed.failed, 0);
     assert.equal(resumed.collections.cuentas?.encrypted, 3);
     assert.equal(resumed.collections.cuentas?.mixedOrInvalid, 1);
@@ -65,6 +67,8 @@ test('legacy inventory is private and migration resumes without changing malform
     const migratedPlaintext = (await getDoc(doc(records, 'b-plaintext'))).data()!;
     assert.equal(migratedPlaintext.saldo, undefined);
     assert.deepEqual(await decryptDoc(migratedPlaintext, key), plaintext);
+    const resumedPlaintext = (await getDoc(doc(records, 'e-plaintext'))).data()!;
+    assert.deepEqual(await decryptDoc(resumedPlaintext, key), queuedPlaintext);
     assert.deepEqual((await getDoc(doc(records, 'd-mixed'))).data(), mixed);
   } finally {
     await terminate(db);
