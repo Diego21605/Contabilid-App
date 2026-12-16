@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addFinancialDays, dateOnlyToUtcIso, getFinancialDateKey, getFinancialMonthKey,
-  getMovementDateKey, normalizeUtcTimestamp
+  getMovementDateKey, getFinancialMonthKeyAtOffset, getFinancialWeekStartKey, normalizeUtcTimestamp
 } from '../src/domain/financialDate';
 
 test('financial dates use the Colombia calendar around midnight UTC', () => {
@@ -27,4 +27,11 @@ test('date-only values become valid UTC timestamps without changing their day', 
   assert.equal(normalizeUtcTimestamp('2024-12-31T23:30:00-05:00'), '2025-01-01T04:30:00.000Z');
   assert.throws(() => dateOnlyToUtcIso('2026-02-30'));
   assert.throws(() => normalizeUtcTimestamp('fecha inválida'));
+});
+
+test('calendar offsets remain in Colombia time across year and week boundaries', () => {
+  assert.equal(getFinancialMonthKeyAtOffset('2026-01-01T04:59:59.999Z', 0), '2025-12');
+  assert.equal(getFinancialMonthKeyAtOffset('2025-12-15T12:00:00.000Z', 1), '2026-01');
+  assert.equal(getFinancialWeekStartKey('2026-06-01T04:59:59.999Z'), '2026-05-25');
+  assert.equal(getFinancialWeekStartKey('2026-06-01T05:00:00.000Z'), '2026-06-01');
 });
