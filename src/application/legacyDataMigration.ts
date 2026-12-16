@@ -161,6 +161,7 @@ export async function scanLegacyDocuments(
     report.collections[collectionName] = counts;
   }
 
+  if (report.failed > 0) report.complete = false;
   return report;
 }
 
@@ -176,7 +177,7 @@ function canonicalJson(value: unknown): string {
 
 export interface LegacyMigrationOptions {
   collections?: readonly LegacyDataCollection[];
-  /** Caps a run so callers can yield between chunks. A later run safely resumes by rescanning. */
+  /** Caps migrated candidates per run. Later runs safely resume by rescanning and skipping AES-GCM records. */
   maxDocuments?: number;
 }
 
@@ -206,6 +207,7 @@ export async function migrateLegacyDocuments(
     failed: 0,
     complete: true,
   };
+  let migrationCandidates = 0;
 
   for (const collectionName of collections) {
     const counts = emptyCounts();
@@ -216,16 +218,16 @@ export async function migrateLegacyDocuments(
       if (page.length === 0) break;
 
       for (const snapshot of page) {
-        if (report.scanned >= maxDocuments) {
-          report.complete = false;
-          hasMore = false;
-          break;
-        }
-
         const kind = classifyLegacyDocument(snapshot.data());
         recordKind(counts, kind);
         report.scanned += 1;
         if (kind !== 'legacy-base64' && kind !== 'plaintext') continue;
+        if (migrationCandidates >= maxDocuments) {
+          report.complete = false;
+          hasMore = false;
+          break;
+        }
+        migrationCandidates += 1;
 
         try {
           const migrated = await runTransaction(db, async transaction => {
