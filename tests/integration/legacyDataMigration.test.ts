@@ -23,6 +23,15 @@ test('legacy inventory is private and migration resumes without changing malform
   try {
     const { user } = await signInAnonymously(auth);
     const uid = user.uid;
+    const accessResponse = await fetch(
+      'http://' + process.env.FIRESTORE_EMULATOR_HOST + '/v1/projects/' + projectId + '/databases/(default)/documents/access_control/' + encodeURIComponent(uid),
+      {
+        method: 'PATCH',
+        headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fields: { active: { booleanValue: true }, authorized: { booleanValue: true } } })
+      }
+    );
+    assert.ok(accessResponse.ok, 'emulator user must be provisioned for the current rules');
     const key = await deriveKeyFromGoogleUid(uid);
     const records = collection(db, 'usuarios', uid, 'cuentas');
     const fallback = { encryptedData: btoa(JSON.stringify({ saldo: 500, nombre: 'legacy' })), iv: 'fallback_iv', isEncrypted: true, accountId: 'account-1' };
