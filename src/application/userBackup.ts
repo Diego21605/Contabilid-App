@@ -6,13 +6,13 @@ import {
   writeBatch,
   type Firestore
 } from 'firebase/firestore';
-import { decryptDoc, encryptDoc, requireEncryptionKey } from '../security';
+import { decryptDoc, encryptDoc, requireEncryptionKey } from '../security.ts';
 import {
   BACKUP_COLLECTIONS,
   validateUserBackupPayload,
   type BackupRecord,
   type UserBackupPayload
-} from './backupEncryption';
+} from './backupEncryption.ts';
 
 function cleanDocumentData(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
