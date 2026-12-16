@@ -155,6 +155,7 @@ import {
   secureUpdateDoc 
 } from './security';
 import KeyEnvelopeSetup from './security/KeyEnvelopeSetup';
+import LegacyDataMigrationPanel from './security/LegacyDataMigrationPanel';
 import { Chart as ChartJS, registerables } from 'chart.js';
 
 ChartJS.register(...registerables);
@@ -11379,6 +11380,7 @@ export class DashboardComponent {
 
                     {configActiveTab === 'respaldos' && (
                       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                        <LegacyDataMigrationPanel db={db} uid={currentUser?.uid ?? ''} encryptionKey={encryptionKey} />
                         <div className="bg-white/5 border border-white/10 rounded-2xl p-5 flex flex-col gap-4">
                           <h4 className="text-xs font-black text-white uppercase tracking-wider flex items-center gap-2">
                             <HardDrive className="w-4 h-4 text-emerald-400" />
