@@ -6516,7 +6516,7 @@ export class DashboardComponent {
                   const last12MonthsData: { label: string; value: number }[] = [];
                   const monthNames = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
                   let totalHistoricalExpenses = 0;
-                  const [financialYear, financialMonth] = getFinancialMonthKey(today).split('-').map(Number);
+                  const [financialYear, financialMonth] = getFinancialMonthKey(new Date()).split('-').map(Number);
 
                   for (let i = 11; i >= 0; i--) {
                     const d = new Date(Date.UTC(financialYear, financialMonth - 1 - i, 1));
@@ -8702,7 +8702,7 @@ export class DashboardComponent {
 
                           return {
                             dateStr,
-                            label: `${dayNum} ${monthShort}`,
+                            label: `${day} ${monthShort}`,
                             balance: Math.max(0, dayBalance)
                           };
                         });
