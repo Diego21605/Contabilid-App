@@ -270,8 +270,11 @@ test('savings goal contributions move funds internally and are idempotent', asyn
   try {
     await f.put('metas', 'goal-one', { name: 'Viaje', targetAmount: 2000000, currentSaved: 0, history: [] });
     const request = { goalId: 'goal-one', sourceId: f.sourceId, amount: 500000, operationId: 'goal-op-1', date: '2026-12-16T12:00:00.000Z' };
-    assert.deepEqual(await contributeToSavingsGoal(f.db, f.uid, f.key, request), { changed: true });
-    assert.deepEqual(await contributeToSavingsGoal(f.db, f.uid, f.key, request), { changed: false });
+    const concurrentResults = await Promise.all([
+      contributeToSavingsGoal(f.db, f.uid, f.key, request),
+      contributeToSavingsGoal(f.db, f.uid, f.key, request)
+    ]);
+    assert.deepEqual(concurrentResults.map(result => result.changed).sort(), [false, true]);
     assert.equal((await f.read('cuentas', f.sourceId)).saldo, 500000);
     const goal = await f.read('metas', 'goal-one');
     assert.equal(goal.currentSaved, 500000);
