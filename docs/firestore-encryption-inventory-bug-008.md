@@ -4,13 +4,17 @@
 
 Inventario estático del código de `dev` en el commit `fd0c16d5fa9cdfe0961d152e17232847535c0dff` (16/12/2026). No se inspeccionó la base real, sus documentos, cantidades ni respaldos. Los nombres siguientes son rutas encontradas en el código, no una afirmación de que todas existan para cada usuario.
 
+## Bases Firestore identificadas
+
+El cliente React obtiene Firestore con el ID de base de datos nombrada `ai-studio-contabilidapp-566c2b3c-b5ae-43d2-b1ef-9b6672b6a14f`. Angular llama a `getFirestore()` sin especificar un ID, por lo que usa la base predeterminada. Ambos clientes apuntan al mismo proyecto Firebase, pero a bases Firestore distintas. Por tanto, las rutas iguales no implican documentos compartidos ni mezclas entre estos dos clientes. Esta comprobación es estática y no confirma qué otras aplicaciones o versiones acceden a cada base.
+
 ## Rutas encontradas
 
 | Ruta bajo `usuarios/{uid}` | Uso observado | Notas de cifrado desde el código |
 |---|---|---|
-| `cuentas` | Cuentas, saldos y cuentas vinculadas a deudas | React usa las operaciones cifradas. Angular `FinanceService` lee con `collectionData` y crea/actualiza documentos sin cifrar. |
-| `categorias` | Categorías personalizadas | React usa wrappers cifrados. Angular lee y crea documentos directamente en claro. |
-| `movimientos` | Ingresos, gastos, transferencias, aperturas, pagos y débitos | React y `src/application/*` escriben con `encryptDoc`; Angular `FinanceService` crea movimientos en claro y lee documentos sin descifrar. Es una colección candidata a contener formatos mezclados. |
+| `cuentas` | Cuentas, saldos y cuentas vinculadas a deudas | React cifra sus documentos en la base nombrada. Angular `FinanceService` lee con `collectionData` y crea/actualiza documentos sin cifrar en la base predeterminada. |
+| `categorias` | Categorías personalizadas | React cifra sus documentos en la base nombrada. Angular lee y crea documentos directamente en claro en la base predeterminada. |
+| `movimientos` | Ingresos, gastos, transferencias, aperturas, pagos y débitos | React y `src/application/*` escriben con `encryptDoc` en la base nombrada; Angular `FinanceService` crea movimientos en claro y lee documentos sin descifrar en la base predeterminada. No se infiere mezcla entre ambas bases. |
 | `presupuestos` | Presupuestos | Rutas CRUD en React pasan por wrappers cifrados; requiere confirmar con muestras reales. |
 | `metas` | Metas de ahorro | Rutas CRUD en React pasan por wrappers cifrados; requiere confirmar con muestras reales. |
 | `deudas` | Deudas y préstamos | React y operaciones financieras usan `encryptDoc`/`decryptDoc`; Angular actualiza saldos de cuentas directamente. |
@@ -34,9 +38,9 @@ También existe `access_control/{uid}` en la raíz, administrado fuera del clien
 
 La clasificación por campos es heurística, no evidencia de integridad ni de que el descifrado vaya a funcionar. La migración debe identificar el formato por documento, no asumirlo por colección.
 
-## Riesgo de interoperabilidad
+## Riesgo de escrituras en claro
 
-`src/app/services/finance.ts` (Angular) opera directamente sobre `cuentas`, `categorias` y `movimientos`: sus consultas no pasan por `decryptDoc`; crea cuentas/categorías con `addDoc`, movimientos con `transaction.set`, y actualiza saldos como campos normales. React y las operaciones en `src/application` usan las funciones de cifrado. Antes de migrar o activar v2 se debe decidir cómo retirar, actualizar o bloquear esos escritores y cómo atender clientes ya abiertos. De otro modo pueden aparecer nuevos documentos en claro después del inventario.
+`src/app/services/finance.ts` (Angular) opera directamente sobre `cuentas`, `categorias` y `movimientos` en la base predeterminada: sus consultas no pasan por `decryptDoc`; crea cuentas/categorías con `addDoc`, movimientos con `transaction.set`, y actualiza saldos como campos normales. React y las operaciones en `src/application` usan las funciones de cifrado en la base nombrada. El código inspeccionado no muestra que ambos clientes compartan documentos. Sí existe el riesgo de nuevas escrituras en claro dentro de la base predeterminada por Angular, y debe atenderse antes de usar esa base para datos que se espera mantener cifrados.
 
 ## Respaldo cifrado: preparación necesaria
 
