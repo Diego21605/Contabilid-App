@@ -53,13 +53,25 @@ test('recurring movement writes are idempotent and independent templates may sha
     );
     assert.equal(sameDescriptionOtherTemplate, true, 'a different template is a distinct recurring instance');
 
+    await assert.rejects(
+      () => recordRecurringAccountMovement(
+        db, uid, key, { ...occurrence, accountId: 'missing-account', cuentaId: 'missing-account' },
+        'template-after-error', '2026-12-16'
+      ),
+      /Cuenta asociada no encontrada/
+    );
+    const retryAfterError = await recordRecurringAccountMovement(
+      db, uid, key, occurrence, 'template-after-error', '2026-12-16'
+    );
+    assert.equal(retryAfterError, true, 'a failed transaction must leave the instance available for retry');
+
     const account = await decryptDoc((await getDoc(doc(db, 'usuarios', uid, 'cuentas', 'cash'))).data(), key);
-    assert.equal(account.saldo, 900, 'each distinct recurring instance affects the balance exactly once');
+    assert.equal(account.saldo, 850, 'each distinct recurring instance affects the balance exactly once');
 
     const movements = await getDocs(collection(db, 'usuarios', uid, 'movimientos'));
-    assert.equal(movements.size, 2);
+    assert.equal(movements.size, 3);
     const records = await Promise.all(movements.docs.map(snapshot => decryptDoc(snapshot.data(), key)));
-    assert.deepEqual(new Set(records.map(record => record.recurringTemplateId)), new Set(['template-a', 'template-b']));
+    assert.deepEqual(new Set(records.map(record => record.recurringTemplateId)), new Set(['template-a', 'template-b', 'template-after-error']));
   } finally {
     await terminate(db);
     await deleteApp(app);
