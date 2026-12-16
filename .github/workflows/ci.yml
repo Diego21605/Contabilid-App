@@ -64,4 +64,4 @@ jobs:
         run: npm ci
 
       - name: Run integration tests in Firebase Emulator
-        run: npx --yes firebase-tools@14.27.0 emulators:exec --project demo-contabilid-app --only auth,firestore "npm run test:integration"
+        run: npm run test:emulator
