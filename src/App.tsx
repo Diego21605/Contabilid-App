@@ -1287,7 +1287,7 @@ export default function App() {
       document.body.appendChild(link);
       link.click();
       link.remove();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       setBackupExportPassword('');
       setBackupExportPasswordConfirm('');
       toast.success('Respaldo cifrado descargado. Conserva la contraseña: no se guarda en la aplicación.');
@@ -1344,9 +1344,10 @@ export default function App() {
         const batch = writeBatch(db);
         batch.set(doc(db, 'usuarios', currentUser.uid, 'configuracion', 'preferencias'), encryptedPreferences);
         await batch.commit();
+        restoredCount += 1;
       }
 
-      toast.success('Respaldo restaurado: ' + restoredCount + ' documentos.');
+      toast.success('Respaldo restaurado: ' + restoredCount + ' elementos.');
       setIsRestoreCenterOpen(false);
       setRestoreFileJSON(null);
       setRestorePassword('');
