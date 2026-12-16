@@ -258,9 +258,12 @@ export const calculateFinancialSummary = (accounts: any[], debts?: any[]) => {
     } else if (isLoanAccount(acc)) {
       totalPasivos += Math.max(0, Number(acc.saldo || 0));
     } else {
-      // Activos (Disponibles, Ahorros, Corrientes, Inversiones)
-      if (acc.tipo === 'credito' || acc.tipo !== 'deuda') {
-        totalActivos += Math.max(0, Number(acc.saldo || 0));
+      // Negative balances on asset accounts are overdrafts, so count them as liabilities.
+      const balance = Number(acc.saldo || 0);
+      if (balance < 0) {
+        totalPasivos += Math.abs(balance);
+      } else {
+        totalActivos += balance;
       }
     }
   });
@@ -334,6 +337,15 @@ export const runFinancialDomainTests = (): { passed: boolean; results: string[] 
   // Test 8: Excess payment validation
   const loanExcess = calculateLoanMovement(10000000, 4000000, 6000000, 7000000, 'payment');
   assert(!loanExcess.valid, 'Loan Excess payment prevented');
+
+  // Test 9: Negative asset-account balances reduce net worth.
+  const negativeBalanceSummary = calculateFinancialSummary([{ tipo: 'credito', saldo: -200000 }]);
+  assert(
+    negativeBalanceSummary.totalActivos === 0 &&
+    negativeBalanceSummary.totalPasivos === 200000 &&
+    negativeBalanceSummary.patrimonioNeto === -200000,
+    'Negative account balance is counted as a liability'
+  );
 
   return { passed, results };
 };
