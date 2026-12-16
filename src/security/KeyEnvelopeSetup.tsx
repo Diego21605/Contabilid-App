@@ -4,7 +4,7 @@ import { CheckCircle2, Key, Loader2, X } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { doc, getDocFromServer, runTransaction } from 'firebase/firestore';
 import { db } from '../firebase';
-import { createKeyEnvelope } from './keyEnvelope';
+import { createKeyEnvelope, unlockKeyEnvelope, unlockKeyEnvelopeWithRecoveryCode } from './keyEnvelope';
 import type { KeyEnvelopeV2 } from './keyEnvelope';
 
 type SetupStatus = 'loading' | 'missing' | 'pending' | 'ready' | 'error';
@@ -47,6 +47,12 @@ export default function KeyEnvelopeSetup({ uid }: KeyEnvelopeSetupProps) {
   const [recoverySaved, setRecoverySaved] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [isUnlockModalOpen, setIsUnlockModalOpen] = useState(false);
+  const [unlockMode, setUnlockMode] = useState<'passphrase' | 'recovery'>('passphrase');
+  const [unlockSecret, setUnlockSecret] = useState('');
+  const [unlocking, setUnlocking] = useState(false);
+  const [unlockError, setUnlockError] = useState('');
+  const [unlockVerified, setUnlockVerified] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -175,6 +181,51 @@ export default function KeyEnvelopeSetup({ uid }: KeyEnvelopeSetupProps) {
     }
   };
 
+  const openUnlock = () => {
+    setUnlockMode('passphrase');
+    setUnlockSecret('');
+    setUnlockError('');
+    setIsUnlockModalOpen(true);
+  };
+
+  const closeUnlock = () => {
+    if (unlocking) return;
+    setUnlockSecret('');
+    setUnlockError('');
+    setIsUnlockModalOpen(false);
+  };
+
+  const handleVerifyUnlock = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!uid || !unlockSecret || unlocking) return;
+
+    setUnlocking(true);
+    setUnlockError('');
+    try {
+      const envelopeRef = doc(db, 'usuarios', uid, 'seguridad', 'keyEnvelopeV2');
+      const snapshot = await getDocFromServer(envelopeRef);
+      const data = snapshot.data();
+      if (!snapshot.exists() || data?.status !== 'ready' || !data?.envelope) {
+        throw new Error('KEY_ENVELOPE_NOT_READY');
+      }
+
+      if (unlockMode === 'passphrase') {
+        await unlockKeyEnvelope(uid, unlockSecret, data.envelope as KeyEnvelopeV2);
+      } else {
+        await unlockKeyEnvelopeWithRecoveryCode(uid, unlockSecret, data.envelope as KeyEnvelopeV2);
+      }
+
+      setUnlockVerified(true);
+      setIsUnlockModalOpen(false);
+      toast.success('Desbloqueo v2 verificado. La clave no se activó en esta sesión.');
+    } catch {
+      setUnlockError('No se pudo desbloquear con ese dato. Verifica la frase o el código e intenta de nuevo.');
+    } finally {
+      setUnlockSecret('');
+      setUnlocking(false);
+    }
+  };
+
   const handleConfirmRecoveryCode = async () => {
     if (!uid || !pendingEnvelope || !recoveryCode || !recoverySaved || loading) return;
 
@@ -248,9 +299,14 @@ export default function KeyEnvelopeSetup({ uid }: KeyEnvelopeSetupProps) {
             </button>
           )}
           {status === 'ready' && (
-            <span className="inline-flex items-center gap-1.5 text-[10px] font-bold text-emerald-400">
-              <CheckCircle2 className="w-4 h-4" /> Confirmada
-            </span>
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="inline-flex items-center gap-1.5 text-[10px] font-bold text-emerald-400">
+                <CheckCircle2 className="w-4 h-4" /> Confirmada
+              </span>
+              <button type="button" onClick={openUnlock} className="bg-white/5 hover:bg-white/10 text-white border border-white/10 px-3 py-2 rounded-xl text-xs font-bold cursor-pointer">
+                Probar desbloqueo
+              </button>
+            </div>
           )}
           {status === 'loading' && <Loader2 className="w-4 h-4 animate-spin text-slate-400" />}
           {status === 'error' && (
@@ -261,6 +317,7 @@ export default function KeyEnvelopeSetup({ uid }: KeyEnvelopeSetupProps) {
         </div>
         <div className="rounded-xl border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-[10px] leading-relaxed text-amber-200/80">
           Esta preparación no cambia la clave activa, no migra registros ni modifica datos financieros. El login continúa usando el mecanismo actual hasta completar y validar la migración.
+          {unlockVerified && <span className="block mt-1 text-emerald-300">El desbloqueo v2 se verificó en esta sesión; esa clave se descartó y no protege los datos actuales.</span>}
         </div>
       </section>
 
@@ -341,6 +398,51 @@ export default function KeyEnvelopeSetup({ uid }: KeyEnvelopeSetupProps) {
                 <p className="text-[10px] text-slate-500 text-center">Si pierdes la frase y el código, la clave v2 no se podrá recuperar.</p>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {isUnlockModalOpen && (
+        <div className="fixed inset-0 z-[70] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="key-v2-unlock-title">
+          <div className="bg-slate-900 border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl flex flex-col gap-4">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div>
+                <h3 id="key-v2-unlock-title" className="text-sm font-black text-white uppercase">Comprobar desbloqueo v2</h3>
+                <p className="text-[10px] text-slate-400 mt-1">La clave obtenida no se activa ni se aplica a tus registros.</p>
+              </div>
+              <button type="button" onClick={closeUnlock} disabled={unlocking} aria-label="Cerrar" className="text-slate-400 hover:text-white disabled:opacity-40 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" onClick={() => { setUnlockMode('passphrase'); setUnlockSecret(''); setUnlockError(''); }} className={unlockMode === 'passphrase' ? 'bg-emerald-500 text-slate-950 rounded-lg py-2 text-xs font-bold' : 'bg-white/5 text-slate-300 rounded-lg py-2 text-xs font-bold'}>
+                Frase
+              </button>
+              <button type="button" onClick={() => { setUnlockMode('recovery'); setUnlockSecret(''); setUnlockError(''); }} className={unlockMode === 'recovery' ? 'bg-emerald-500 text-slate-950 rounded-lg py-2 text-xs font-bold' : 'bg-white/5 text-slate-300 rounded-lg py-2 text-xs font-bold'}>
+                Código
+              </button>
+            </div>
+
+            {unlockError && <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">{unlockError}</div>}
+
+            <form onSubmit={handleVerifyUnlock} className="flex flex-col gap-4">
+              <label className="flex flex-col gap-1.5 text-[10px] font-bold text-slate-300">
+                {unlockMode === 'passphrase' ? 'Frase de cifrado' : 'Código de recuperación'}
+                <input
+                  type={unlockMode === 'passphrase' ? 'password' : 'text'}
+                  value={unlockSecret}
+                  onChange={event => setUnlockSecret(event.target.value)}
+                  autoComplete="off"
+                  maxLength={unlockMode === 'passphrase' ? 1024 : 43}
+                  required
+                  className="w-full bg-slate-950/60 border border-white/10 rounded-xl px-3 py-2.5 text-xs text-white"
+                />
+              </label>
+              <button type="submit" disabled={unlocking || !unlockSecret} className="w-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 py-2.5 rounded-xl text-xs font-bold cursor-pointer">
+                {unlocking ? <span className="inline-flex items-center justify-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Comprobando…</span> : 'Comprobar desbloqueo'}
+              </button>
+            </form>
           </div>
         </div>
       )}
