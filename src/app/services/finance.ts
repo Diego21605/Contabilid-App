@@ -1,20 +1,18 @@
 import { Injectable, inject } from '@angular/core';
-import { 
-  Firestore, 
-  collection, 
-  collectionData, 
-  doc, 
-  addDoc, 
-  query, 
-  orderBy, 
+import {
+  Firestore,
+  collection,
+  collectionData,
+  doc,
+  addDoc,
   runTransaction,
-  getDocs,
-  limit,
   deleteDoc
 } from '@angular/fire/firestore';
-import { Auth, authState } from '@angular/fire/auth';
-import { Observable, of } from 'rxjs';
-import { switchMap } from 'rxjs/operators';
+import { Auth, authState, User } from '@angular/fire/auth';
+import { Observable, from, of } from 'rxjs';
+import { map, switchMap } from 'rxjs/operators';
+import { decryptDoc, encryptDoc } from '../../security';
+import { AuthService } from './auth.service';
 
 export enum OperationType {
   CREATE = 'create',
@@ -107,18 +105,35 @@ export const calculateUpdatedAccountBalance = (
 export class FinanceService {
   private firestore: Firestore = inject(Firestore);
   private auth: Auth = inject(Auth);
+  private authService = inject(AuthService);
+
+  private observeEncryptedCollection<T extends { id?: string }>(
+    user: User,
+    path: string,
+    compare: (left: T, right: T) => number
+  ): Observable<T[]> {
+    const reference = collection(this.firestore, path);
+    return from(this.authService.getEncryptionKey(user)).pipe(
+      switchMap(key => collectionData(reference, { idField: 'id' }).pipe(
+        switchMap(documents => from(Promise.all(documents.map(async document => {
+          const id = document['id'];
+          const decrypted = await decryptDoc(document, key);
+          return { ...decrypted, id } as T;
+        })))),
+        map(documents => documents.sort(compare))
+      ))
+    );
+  }
 
   /**
     * Obtiene un Observable que emite las cuentas del usuario autenticado en tiempo real.
     */
   getCuentas(): Observable<Cuenta[]> {
     return authState(this.auth).pipe(
-      switchMap(user => {
-        if (!user) return of([]);
-        const cuentasRef = collection(this.firestore, `usuarios/${user.uid}/cuentas`);
-        const q = query(cuentasRef, orderBy('nombre', 'asc'));
-        return collectionData(q, { idField: 'id' }) as Observable<Cuenta[]>;
-      })
+      switchMap(user => user
+        ? this.observeEncryptedCollection<Cuenta>(user, `usuarios/${user.uid}/cuentas`, (a, b) => a.nombre.localeCompare(b.nombre))
+        : of([])
+      )
     );
   }
 
@@ -137,7 +152,9 @@ export class FinanceService {
         fechaCreacion: new Date().toISOString()
       };
 
-      const docRef = await addDoc(cuentasRef, nuevaCuenta);
+      const key = await this.authService.getEncryptionKey(user);
+      const encrypted = await encryptDoc(nuevaCuenta, key);
+      const docRef = await addDoc(cuentasRef, encrypted);
       return docRef.id;
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, path, this.auth);
@@ -150,12 +167,10 @@ export class FinanceService {
     */
   getCategorias(): Observable<Categoria[]> {
     return authState(this.auth).pipe(
-      switchMap(user => {
-        if (!user) return of([]);
-        const categoriasRef = collection(this.firestore, `usuarios/${user.uid}/categorias`);
-        const q = query(categoriasRef, orderBy('nombre', 'asc'));
-        return collectionData(q, { idField: 'id' }) as Observable<Categoria[]>;
-      })
+      switchMap(user => user
+        ? this.observeEncryptedCollection<Categoria>(user, `usuarios/${user.uid}/categorias`, (a, b) => a.nombre.localeCompare(b.nombre))
+        : of([])
+      )
     );
   }
 
@@ -174,7 +189,9 @@ export class FinanceService {
         fechaCreacion: new Date().toISOString()
       };
 
-      const docRef = await addDoc(categoriasRef, nuevaCategoria);
+      const key = await this.authService.getEncryptionKey(user);
+      const encrypted = await encryptDoc(nuevaCategoria, key);
+      const docRef = await addDoc(categoriasRef, encrypted);
       return docRef.id;
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, path, this.auth);
@@ -187,12 +204,14 @@ export class FinanceService {
     */
   getMovimientos(): Observable<Movimiento[]> {
     return authState(this.auth).pipe(
-      switchMap(user => {
-        if (!user) return of([]);
-        const movimientosRef = collection(this.firestore, `usuarios/${user.uid}/movimientos`);
-        const q = query(movimientosRef, orderBy('fecha', 'desc'));
-        return collectionData(q, { idField: 'id' }) as Observable<Movimiento[]>;
-      })
+      switchMap(user => user
+        ? this.observeEncryptedCollection<Movimiento>(
+          user,
+          `usuarios/${user.uid}/movimientos`,
+          (a, b) => Date.parse(b.fecha || b.fechaCreacion) - Date.parse(a.fecha || a.fechaCreacion)
+        )
+        : of([])
+      )
     );
   }
 
@@ -206,75 +225,64 @@ export class FinanceService {
 
     const uid = user.uid;
     const path = `usuarios/${uid}/movimientos`;
+    const key = await this.authService.getEncryptionKey(user);
     const movimientoConFecha: Omit<Movimiento, 'id'> = {
       ...movimiento,
       fechaCreacion: new Date().toISOString()
     };
 
     try {
-      // Usar una transacción de Firestore para garantizar consistencia atómica de los datos
-      await runTransaction(this.firestore, async (transaction) => {
+      await runTransaction(this.firestore, async transaction => {
         const movimientosColRef = collection(this.firestore, path);
-        const nuevoMovimientoDocRef = doc(movimientosColRef);
+        const movimientoRef = doc(movimientosColRef);
+        const accountChanges: Array<{ ref: ReturnType<typeof doc>; data: any }> = [];
 
-        // CASO A: Ingreso o Egreso tradicional
         if (movimiento.tipo === 'ingreso' || movimiento.tipo === 'egreso') {
-          if (!movimiento.cuentaOrigenId) {
-            throw new Error('Se requiere una cuenta para asociar este movimiento.');
-          }
-
+          if (!movimiento.cuentaOrigenId) throw new Error('Se requiere una cuenta para asociar este movimiento.');
           const cuentaRef = doc(this.firestore, `usuarios/${uid}/cuentas/${movimiento.cuentaOrigenId}`);
           const cuentaSnap = await transaction.get(cuentaRef);
-          if (!cuentaSnap.exists()) {
-            throw new Error('La cuenta especificada no existe.');
-          }
+          if (!cuentaSnap.exists()) throw new Error('La cuenta especificada no existe.');
 
-          const cuentaData = cuentaSnap.data();
-          const saldoActual = cuentaData['saldo'] || 0;
-          const nuevoSaldo = calculateUpdatedAccountBalance(saldoActual, movimiento.monto, movimiento.tipo, cuentaData['tipo']);
-
-          transaction.update(cuentaRef, { saldo: nuevoSaldo });
+          const cuentaData = await decryptDoc(cuentaSnap.data(), key);
+          delete cuentaData.id;
+          const nuevoSaldo = calculateUpdatedAccountBalance(cuentaData.saldo || 0, movimiento.monto, movimiento.tipo, cuentaData.tipo);
+          accountChanges.push({ ref: cuentaRef, data: { ...cuentaData, saldo: nuevoSaldo } });
         }
 
-        // CASO B: Pago a deuda
         if (movimiento.tipo === 'pago_deuda') {
-          if (!movimiento.cuentaOrigenId) {
-            throw new Error('Se requiere una cuenta de origen (de dónde sale el dinero) para el pago.');
-          }
-          if (!movimiento.cuentaDestinoDeudaId) {
-            throw new Error('Se requiere especificar la cuenta de deuda a la que se abona.');
-          }
+          if (!movimiento.cuentaOrigenId) throw new Error('Se requiere una cuenta de origen (de dónde sale el dinero) para el pago.');
+          if (!movimiento.cuentaDestinoDeudaId) throw new Error('Se requiere especificar la cuenta de deuda a la que se abona.');
 
           const cuentaOrigenRef = doc(this.firestore, `usuarios/${uid}/cuentas/${movimiento.cuentaOrigenId}`);
           const cuentaDeudaRef = doc(this.firestore, `usuarios/${uid}/cuentas/${movimiento.cuentaDestinoDeudaId}`);
-
           const [origenSnap, deudaSnap] = await Promise.all([
             transaction.get(cuentaOrigenRef),
             transaction.get(cuentaDeudaRef)
           ]);
+          if (!origenSnap.exists()) throw new Error('La cuenta de origen de pago no existe.');
+          if (!deudaSnap.exists()) throw new Error('La cuenta de deuda especificada no existe.');
 
-          if (!origenSnap.exists()) {
-            throw new Error('La cuenta de origen de pago no existe.');
-          }
-          if (!deudaSnap.exists()) {
-            throw new Error('La cuenta de deuda especificada no existe.');
-          }
+          const [origenData, deudaData] = await Promise.all([
+            decryptDoc(origenSnap.data(), key),
+            decryptDoc(deudaSnap.data(), key)
+          ]);
+          delete origenData.id;
+          delete deudaData.id;
 
-          const saldoOrigenActual = origenSnap.data()['saldo'] || 0;
-          const saldoDeudaActual = deudaSnap.data()['saldo'] || 0;
-
-          // El pago de deuda reduce el saldo de la cuenta de origen (gasto)
-          transaction.update(cuentaOrigenRef, { saldo: saldoOrigenActual - movimiento.monto });
-
-          // El pago de deuda reduce el balance de la deuda (saldo pendiente disminuye)
-          const nuevoSaldoDeuda = saldoDeudaActual < 0
-            ? saldoDeudaActual + movimiento.monto
-            : saldoDeudaActual - movimiento.monto;
-          transaction.update(cuentaDeudaRef, { saldo: nuevoSaldoDeuda });
+          const saldoOrigen = origenData.saldo || 0;
+          const saldoDeuda = deudaData.saldo || 0;
+          accountChanges.push(
+            { ref: cuentaOrigenRef, data: { ...origenData, saldo: saldoOrigen - movimiento.monto } },
+            { ref: cuentaDeudaRef, data: { ...deudaData, saldo: saldoDeuda < 0 ? saldoDeuda + movimiento.monto : saldoDeuda - movimiento.monto } }
+          );
         }
 
-        // Escribir el nuevo documento de movimiento en el lote de la transacción
-        transaction.set(nuevoMovimientoDocRef, movimientoConFecha);
+        const encryptedWrites = await Promise.all([
+          encryptDoc(movimientoConFecha, key),
+          ...accountChanges.map(change => encryptDoc(change.data, key))
+        ]);
+        accountChanges.forEach((change, index) => transaction.set(change.ref, encryptedWrites[index + 1]));
+        transaction.set(movimientoRef, encryptedWrites[0]);
       });
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, path, this.auth);
