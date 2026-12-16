@@ -3906,7 +3906,7 @@ export default function App() {
       const now = new Date().toISOString();
       const request = {
         sourceId: selectedAccountId, targetId: transferTargetAccountId, amount: parsedAmount,
-        date: now.split('T')[0], dateISO: now, description: transferDescription.trim() || 'Traspaso de fondos',
+        date: getFinancialDateKey(now), dateISO: now, description: transferDescription.trim() || 'Traspaso de fondos',
         allowOverdraft: sourceAccount.tipo === 'credito' && sourceAccount.saldo < parsedAmount
       };
       transferOperationId = getPendingTransferOperationId(currentUser.uid, 'account');
