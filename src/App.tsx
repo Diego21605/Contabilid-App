@@ -6,6 +6,7 @@ import { mutateMovement, recordAccountMovement } from './application/movementLif
 import { executeAutomaticDebit, payDebt, updateLinkedDebt } from './application/financialOperations';
 import { createAccountWithOpening, migrateTrackedOpeningMovements, previewBalance, applyBalancePreview } from './application/recalculateBalance';
 import { nextStatus, statusOf } from './domain/movementLifecycle';
+import { addFinancialDays, dateOnlyToUtcIso, getFinancialDateKey, getFinancialMonthKey, getMovementDateKey, normalizeUtcTimestamp } from './domain/financialDate';
 import { accountBalanceDelta, isAccountExpense, isAccountIncome, isFinancialExpense, isFinancialIncome, isInternalTransfer, isOpeningMovement, sumFinancialExpense, sumFinancialIncome } from './domain/financialActivity';
 import jsPDF from 'jspdf';
 import {
@@ -681,7 +682,7 @@ export default function App() {
   const [newAccountColor, setNewAccountColor] = useState<string>('emerald');
   const [newAccountIcon, setNewAccountIcon] = useState<string>('wallet');
   const [newAccountBalance, setNewAccountBalance] = useState('');
-  const [newAccountDebtStartDate, setNewAccountDebtStartDate] = useState(new Date().toISOString().split('T')[0]);
+  const [newAccountDebtStartDate, setNewAccountDebtStartDate] = useState(getFinancialDateKey(new Date()));
   const [newAccountDebtDueDate, setNewAccountDebtDueDate] = useState('');
   const [newAccountLoading, setNewAccountLoading] = useState(false);
   const [newAccountAlias, setNewAccountAlias] = useState('');
@@ -782,7 +783,7 @@ export default function App() {
   const [newTxTargetAccountId, setNewTxTargetAccountId] = useState('');
   const [newTxCategory, setNewTxCategory] = useState('🍔 Alimentación');
   const [newTxAmount, setNewTxAmount] = useState('');
-  const [newTxDate, setNewTxDate] = useState(new Date().toISOString().split('T')[0]);
+  const [newTxDate, setNewTxDate] = useState(getFinancialDateKey(new Date()));
   const [newTxNotes, setNewTxNotes] = useState('');
   const [newTxAttachment, setNewTxAttachment] = useState<string | null>(null);
   const [newTxAttachmentName, setNewTxAttachmentName] = useState('');
@@ -1258,7 +1259,7 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'contabilid_app_respaldo_cifrado_' + new Date().toISOString().slice(0, 10) + '.json';
+      link.download = 'contabilid_app_respaldo_cifrado_' + getFinancialDateKey(new Date()) + '.json';
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -2260,7 +2261,7 @@ export default function App() {
   useEffect(() => {
     if (!dbBudgets.length || !transactions.length) return;
 
-    const currentYearMonth = new Date().toISOString().slice(0, 7);
+    const currentYearMonth = getFinancialMonthKey(new Date());
 
     dbBudgets.forEach(budget => {
       const currentSpend = getMonthlySpendForCategory(budget.category);
@@ -2750,7 +2751,7 @@ export default function App() {
         type: 'expense',
         category: ocrResult.place.toLowerCase().includes('estación') ? 'Transporte' : 'Alimentación',
         description: `Compra OCR en ${ocrResult.place}`,
-        date: new Date(ocrResult.date).toISOString()
+        date: normalizeUtcTimestamp(String(ocrResult.date))
       });
 
       toast.success(`Gasto de $${ocrResult.value.toLocaleString('es-CO')} registrado exitosamente en la cuenta ${targetAccount.nombre}.`);
@@ -3177,7 +3178,7 @@ export default function App() {
       setNewDebtDueDate('');
       setNewDebtType('card');
       setNewDebtInterestRate('28');
-      setNewDebtStartDate(new Date().toISOString().split('T')[0]);
+      setNewDebtStartDate(getFinancialDateKey(new Date()));
       setIsAddDebtModalOpen(false);
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `usuarios/${currentUser.uid}/deudas`);
@@ -3651,7 +3652,7 @@ export default function App() {
         tipo: txType === 'income' ? 'ingreso' : 'egreso',
         categoria: txCategory,
         descripcion: txDescription.trim() || (txType === 'income' ? 'Ingreso General' : 'Gasto General'),
-        fecha: new Date().toISOString().split('T')[0],
+        fecha: getFinancialDateKey(new Date()),
         fechaCreacion: new Date().toISOString(),
         accountId: targetAccountId,
         cuentaId: targetAccountId,
@@ -3736,7 +3737,7 @@ export default function App() {
       const defaultMinPayment = Math.ceil(parsedBalance * 0.05) || 50;
       const futureDate = new Date();
       futureDate.setDate(futureDate.getDate() + 30);
-      const defaultDueDate = newAccountDebtDueDate || futureDate.toISOString().split('T')[0];
+      const defaultDueDate = newAccountDebtDueDate || getFinancialDateKey(futureDate);
       const accountId = await createAccountWithOpening(db, currentUser.uid, encryptionKey, {
         nombre: newAccountName.trim(),
         alias: newAccountAlias.trim(),
@@ -3774,7 +3775,7 @@ export default function App() {
           tipo: (finalTipo === 'credito' && parsedBalance > 0) ? 'ingreso' : 'egreso',
           categoria: isCC ? 'Tarjeta de Crédito' : (isLoan ? 'Préstamos y Deudas' : 'Sueldo'),
           descripcion: isCC ? `Saldo inicial adeudado - ${newAccountName}` : (isLoan ? `Saldo pendiente inicial - ${newAccountName}` : `Saldo inicial - ${newAccountName}`),
-          fecha: isDebt ? newAccountDebtStartDate : new Date().toISOString().split('T')[0],
+          fecha: isDebt ? newAccountDebtStartDate : getFinancialDateKey(new Date()),
           fechaCreacion: new Date().toISOString(),
           amount: Math.abs(parsedBalance),
           type: (finalTipo === 'credito' && parsedBalance > 0) ? 'income' : 'expense',
@@ -3796,7 +3797,7 @@ export default function App() {
       setNewAccountIcon('wallet');
       setNewAccountSubtipo('disponible');
       setNewAccountType('credito');
-      setNewAccountDebtStartDate(new Date().toISOString().split('T')[0]);
+      setNewAccountDebtStartDate(getFinancialDateKey(new Date()));
       setShowNewAccountModal(false);
       setSelectedAccountId(accountId); // Autoseleccionar la cuenta creada
     } catch (err) {
@@ -3863,7 +3864,7 @@ export default function App() {
         tipo: actTxType === 'income' ? 'ingreso' : 'egreso',
         categoria: actTxCategory,
         descripcion: actTxDescription.trim() || (actTxType === 'income' ? 'Depósito / Abono' : 'Retiro / Cargo'),
-        fecha: new Date().toISOString().split('T')[0],
+        fecha: getFinancialDateKey(new Date()),
         fechaCreacion: new Date().toISOString(),
         accountId: selectedAccountId,
         cuentaId: selectedAccountId,
@@ -4033,7 +4034,7 @@ export default function App() {
     setNewTxAccountId(tx.accountId || tx.cuentaId || (accounts[0]?.id || ''));
     setNewTxCategory(tx.category || 'Otros');
     setNewTxAmount(tx.amount ? tx.amount.toString() : '');
-    setNewTxDate(new Date().toISOString().split('T')[0]);
+    setNewTxDate(getFinancialDateKey(new Date()));
     setNewTxNotes(tx.description ? `Copia: ${tx.description}` : 'Copia de movimiento');
     setNewTxTags(tx.tags || []);
     setNewTxLocationName(tx.locationName || '');
@@ -4130,7 +4131,7 @@ export default function App() {
     let transferOperationId: string | null = null;
     let transferCommitted = false;
     try {
-      const todayISO = new Date(newTxDate).toISOString();
+      const todayISO = dateOnlyToUtcIso(newTxDate);
       const desc = newTxNotes.trim();
 
       // Preparar metadatos avanzados
@@ -4893,7 +4894,7 @@ export class TransactionForm {
     cuentaDestinoDeudaId: new FormControl(''),
     categoria: new FormControl('', { nonNullable: true, validators: [Validators.required] }),
     descripcion: new FormControl('', { nonNullable: true }),
-    fecha: new FormControl(new Date().toISOString().split('T')[0], { nonNullable: true, validators: [Validators.required] })
+    fecha: new FormControl(getFinancialDateKey(new Date()), { nonNullable: true, validators: [Validators.required] })
   });
 
   constructor() {
@@ -4968,7 +4969,7 @@ export class TransactionForm {
       cuentaDestinoDeudaId: '',
       categoria: '',
       descripcion: '',
-      fecha: new Date().toISOString().split('T')[0]
+      fecha: getFinancialDateKey(new Date())
     });
     this.tipoSelected.set('egreso');
     this.onTipoChange('egreso');
@@ -8444,7 +8445,7 @@ export class DashboardComponent {
                                   return (
                                     <tr key={tx.id} className="border-b border-white/5 hover:bg-white/5 transition-all">
                                       <td className="py-3 font-mono text-[11px] text-slate-400">
-                                        {tx.date ? tx.date.split('T')[0] : 'Sin fecha'}
+                                        {getMovementDateKey(tx.fecha, tx.date) || 'Sin fecha'}
                                       </td>
                                       <td className="py-3 font-semibold text-white max-w-[180px] truncate">{tx.description}</td>
                                       <td className="py-3 text-slate-300">
@@ -8746,7 +8747,7 @@ export class DashboardComponent {
                         const dailyPoints = Array.from({ length: 14 }).map((_, idx) => {
                           const d = new Date();
                           d.setDate(d.getDate() - (13 - idx));
-                          const dateStr = d.toISOString().split('T')[0];
+                          const dateStr = getFinancialDateKey(d);
                           const dayNum = d.getDate();
                           const monthShort = d.toLocaleDateString('es-ES', { month: 'short' });
                           
@@ -9140,7 +9141,7 @@ export class DashboardComponent {
                                             {tx.description || tx.category}
                                           </span>
                                           <span className="text-[9px] text-slate-400 font-mono mt-0.5">
-                                            {tx.date ? tx.date.split('T')[0] : 'Sin fecha'} • {tx.category}
+                                            {getMovementDateKey(tx.fecha, tx.date) || 'Sin fecha'} • {tx.category}
                                           </span>
                                         </div>
 
@@ -9250,7 +9251,7 @@ export class DashboardComponent {
                             {dbAutomaticDebits.map((debit) => {
                               const acc = accounts.find(a => a.id === debit.accountId);
                               const hasInsufficientFunds = debit.active && acc && acc.saldo < debit.amount;
-                              const isExecutedThisMonth = debit.lastExecutedDate === new Date().toISOString().slice(0, 7);
+                              const isExecutedThisMonth = debit.lastExecutedDate === getFinancialMonthKey(new Date());
 
                               return (
                                 <div
@@ -9595,7 +9596,7 @@ export class DashboardComponent {
                     {/* LÓGICA DE PROCESAMIENTO Y FILTRADO */}
                     {(() => {
                       const matched = transactions.filter(t => {
-                        const tDateOnly = t.date ? t.date.split('T')[0] : '';
+                        const tDateOnly = getMovementDateKey(t.fecha, t.date);
                         if (queryStartDate && (!tDateOnly || tDateOnly < queryStartDate)) return false;
                         if (queryEndDate && (!tDateOnly || tDateOnly > queryEndDate)) return false;
                         if (queryAccountId !== 'ALL') {
@@ -9672,13 +9673,13 @@ export class DashboardComponent {
                                   {(() => {
                                     // Agrupar movimientos por fecha relativa
                                     const grouped = matched.reduce((acc, tx) => {
-                                      const dStr = tx.date ? tx.date.split('T')[0] : 'Sin fecha';
+                                      const dStr = getMovementDateKey(tx.fecha, tx.date) || 'Sin fecha';
                                       if (!acc[dStr]) acc[dStr] = [];
                                       acc[dStr].push(tx);
                                       return acc;
                                     }, {} as Record<string, Transaction[]>);
 
-                                    const todayStr = new Date().toISOString().split('T')[0];
+                                    const todayStr = getFinancialDateKey(new Date());
                                     const yesterdayObj = new Date();
                                     yesterdayObj.setDate(yesterdayObj.getDate() - 1);
                                     const yesterdayStr = yesterdayObj.toISOString().split('T')[0];
@@ -9885,7 +9886,7 @@ export class DashboardComponent {
                                         return (
                                           <tr key={tx.id} className="hover:bg-white/5 transition-colors">
                                             <td className="py-3 px-4 font-mono text-[11px] text-slate-300 whitespace-nowrap">
-                                              {tx.date ? tx.date.split('T')[0] : '-'}
+                                              {getMovementDateKey(tx.fecha, tx.date) || '-'}
                                             </td>
                                             <td className="py-3 px-4 whitespace-nowrap">
                                               <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-white/5 border border-white/10 text-[11px] text-white">
