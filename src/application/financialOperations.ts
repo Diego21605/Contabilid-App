@@ -135,3 +135,85 @@ export async function updateLinkedDebt(db: Firestore, uid: string, rawKey: Crypt
     tx.set(account.ref, accountData); tx.set(debtRef, debtData);
   });
 }
+
+
+export async function contributeToSavingsGoal(db: Firestore, uid: string, rawKey: CryptoKey | null,
+  request: { goalId: string; sourceId: string; amount: number; operationId: string; date: string; note?: string }) {
+  const key = requireEncryptionKey(rawKey);
+  const amount = moneyCents(request.amount, 'Aporte');
+  if (amount <= 0) throw new Error('El aporte debe ser mayor que cero.');
+  const operationId = validateId(request.operationId, 'Operación');
+  const goalId = validateId(request.goalId, 'Meta');
+  const sourceId = validateId(request.sourceId, 'Cuenta de origen');
+  const date = new Date(request.date);
+  if (!Number.isFinite(date.getTime())) throw new Error('Fecha inválida.');
+  const markerRef = doc(db, 'usuarios', uid, 'aportes_metas', operationId);
+  const goalRef = doc(db, 'usuarios', uid, 'metas', goalId);
+  const movementRef = doc(db, 'usuarios', uid, 'movimientos', 'goal-' + operationId);
+  return runTransaction(db, async tx => {
+    const [markerSnap, goalSnap, movementSnap] = await Promise.all([
+      tx.get(markerRef), tx.get(goalRef), tx.get(movementRef)
+    ]);
+    if (markerSnap.exists()) {
+      const marker = await decryptDoc(markerSnap.data(), key);
+      if (marker.goalId !== goalId || marker.sourceId !== sourceId || moneyCents(marker.amount, 'Aporte') !== amount) {
+        throw new Error('Identificador de aporte ya utilizado.');
+      }
+      if (!movementSnap.exists() || marker.movementId !== movementRef.id) throw new Error('Aporte anterior inconsistente; requiere conciliación.');
+      return { changed: false };
+    }
+    if (movementSnap.exists()) throw new Error('Identificador de movimiento de aporte ya utilizado.');
+    if (!goalSnap.exists()) throw new Error('Meta de ahorro no encontrada.');
+    const [goal, source] = await Promise.all([
+      decryptDoc(goalSnap.data(), key),
+      readAccount(tx, db, uid, sourceId, key)
+    ]);
+    if (source.accountType !== 'credito') throw new Error('Selecciona una cuenta de activo como origen del aporte.');
+    if (source.balance < amount) throw new Error('Saldo insuficiente en la cuenta de origen.');
+    const currentSaved = moneyCents(goal.currentSaved ?? 0, 'Saldo de la meta');
+    if (currentSaved < 0) throw new Error('Saldo de la meta inconsistente.');
+    const nextSaved = currentSaved + amount;
+    if (!Number.isSafeInteger(nextSaved)) throw new Error('El saldo de la meta excede el límite permitido.');
+    const amountValue = amount / 100;
+    const dateIso = date.toISOString();
+    const impact = signedImpact(amount, 'expense', 'credito');
+    const prepared = await prepareAccountWrites(source, impact, 1, key, 1);
+    const contribution = {
+      id: operationId, movementId: movementRef.id, amount: amountValue, date: dateIso,
+      note: request.note?.trim() || 'Aporte a la meta', sourceAccountId: sourceId,
+      reconciliationStatus: 'conciliado'
+    };
+    const [goalData, movementData, markerData] = await Promise.all([
+      encryptDoc({ ...goal, currentSaved: nextSaved / 100, history: [contribution, ...(Array.isArray(goal.history) ? goal.history : [])] }, key),
+      encryptDoc({
+        accountId: sourceId, cuentaId: sourceId, amount: amountValue, monto: amountValue,
+        type: 'expense', tipo: 'egreso', category: 'Transferencia', categoria: 'Transferencia',
+        description: 'Aporte a meta: ' + String(goal.name ?? 'Meta'), descripcion: 'Aporte a meta: ' + String(goal.name ?? 'Meta'),
+        fecha: dateIso.slice(0, 10), date: dateIso, fechaCreacion: dateIso,
+        accountImpact: impact, movementKind: 'transfer', savingsGoalId: goalId, goalContributionId: operationId,
+        reconciliationStatus: 'conciliado', estadoConciliacion: 'conciliado'
+      }, key),
+      encryptDoc({ goalId, sourceId, amount: amountValue, movementId: movementRef.id, status: 'conciliado', fechaCreacion: dateIso }, key)
+    ]);
+    for (const write of prepared.writes) tx.set(write.ref, write.data);
+    tx.set(goalRef, goalData);
+    tx.set(movementRef, movementData);
+    tx.set(markerRef, markerData);
+    return { changed: true };
+  });
+}
+
+export async function deleteSavingsGoal(db: Firestore, uid: string, rawKey: CryptoKey | null, goalId: string) {
+  const key = requireEncryptionKey(rawKey);
+  const ref = doc(db, 'usuarios', uid, 'metas', validateId(goalId, 'Meta'));
+  return runTransaction(db, async tx => {
+    const snapshot = await tx.get(ref);
+    if (!snapshot.exists()) return false;
+    const goal = await decryptDoc(snapshot.data(), key);
+    const saved = moneyCents(goal.currentSaved ?? 0, 'Saldo de la meta');
+    const hasHistory = Array.isArray(goal.history) && goal.history.some((entry: any) => entry?.reconciliationStatus !== 'eliminado');
+    if (saved > 0 || hasHistory) throw new Error('No se puede eliminar una meta con saldo o aportes vinculados. Anula o elimina sus aportes primero.');
+    tx.delete(ref);
+    return true;
+  });
+}

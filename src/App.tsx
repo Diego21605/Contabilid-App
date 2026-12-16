@@ -4,7 +4,7 @@ import { BACKUP_COLLECTIONS } from './application/backupEncryption';
 import { clearPendingTransferOperationId, getPendingTransferOperationId, isAmbiguousTransferError } from './application/transferOperation';
 import { mutateMovement, recordAccountMovement, recordRecurringAccountMovement } from './application/movementLifecycle';
 import { localDateKey, planRecurringDates, type RecurrenceFrequency } from './domain/recurrence';
-import { executeAutomaticDebit, payDebt, updateLinkedDebt } from './application/financialOperations';
+import { contributeToSavingsGoal, deleteSavingsGoal, executeAutomaticDebit, payDebt, updateLinkedDebt } from './application/financialOperations';
 import { createAccountWithOpening, migrateTrackedOpeningMovements, previewBalance, applyBalancePreview } from './application/recalculateBalance';
 import { nextStatus, statusOf } from './domain/movementLifecycle';
 import { extractReceipt, type ReceiptOcrResult, validateReceiptImage } from './domain/receiptOcr';
@@ -567,22 +567,20 @@ export default function App() {
   // Estados de formularios de Metas de Ahorro
   const [newGoalName, setNewGoalName] = useState('');
   const [newGoalTarget, setNewGoalTarget] = useState('');
-  const [newGoalSaved, setNewGoalSaved] = useState('');
   const [newGoalEmoji, setNewGoalEmoji] = useState('🎯');
   const [newGoalPriority, setNewGoalPriority] = useState<'alta' | 'media' | 'baja'>('alta');
   const [newGoalAutoAmount, setNewGoalAutoAmount] = useState('100.000');
   const [newGoalAutoFreq, setNewGoalAutoFreq] = useState<'semanal' | 'quincenal' | 'mensual'>('quincenal');
   const [newGoalAutoEnabled, setNewGoalAutoEnabled] = useState(true);
   const [newGoalLoading, setNewGoalLoading] = useState(false);
-  const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
-  const [editingGoalSaved, setEditingGoalSaved] = useState('');
-  const [editingGoalLoading, setEditingGoalLoading] = useState(false);
 
   // Estados para Modal de Historial y Modal de Aportes Manuales
   const [historyGoalModal, setHistoryGoalModal] = useState<any | null>(null);
   const [depositGoalModal, setDepositGoalModal] = useState<any | null>(null);
   const [depositAmountInput, setDepositAmountInput] = useState('');
   const [depositNoteInput, setDepositNoteInput] = useState('');
+  const [depositAccountId, setDepositAccountId] = useState('');
+  const [depositOperationId, setDepositOperationId] = useState('');
   const [depositLoading, setDepositLoading] = useState(false);
 
   // Estado para simulación extra por meta: goalId -> extraMonthlyAmount
@@ -2880,42 +2878,47 @@ export default function App() {
     };
   };
 
-  // Registrar un aporte / depósito en Firestore con historial
+  // Registrar el aporte como traslado interno desde una cuenta disponible.
   const handleDepositToSavingsGoal = async (goal: any, amountToDeposit: number, noteStr?: string) => {
-    if (!currentUser || !goal) return;
-    if (amountToDeposit <= 0) return;
+    if (!currentUser || !encryptionKey || !goal || !depositAccountId || !depositOperationId) {
+      toast.error('Selecciona la cuenta de origen del aporte.');
+      return;
+    }
+    if (amountToDeposit <= 0) {
+      toast.error('Ingresa un monto mayor que cero.');
+      return;
+    }
 
     setDepositLoading(true);
     try {
-      const docRef = doc(db, 'usuarios', currentUser.uid, 'metas', goal.id);
-      const newSaved = Number(goal.currentSaved || 0) + amountToDeposit;
-      const newEntry = {
-        id: 'dep-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
-        amount: amountToDeposit,
-        date: new Date().toISOString(),
-        note: noteStr || 'Aporte a la meta'
-      };
-      const updatedHistory = [newEntry, ...(goal.history || [])];
-
-      await updateDoc(docRef, {
-        currentSaved: newSaved,
-        history: updatedHistory
+      const now = new Date();
+      const result = await contributeToSavingsGoal(db, currentUser.uid, encryptionKey, {
+        goalId: goal.id, sourceId: depositAccountId, amount: amountToDeposit,
+        operationId: depositOperationId, date: now.toISOString(), note: noteStr
       });
-
-      toast.success(`¡Aporte de $${amountToDeposit.toLocaleString('es-CO')} registrado en ${goal.name}!`);
+      if (result.changed && historyGoalModal && historyGoalModal.id === goal.id) {
+        const entry = {
+          id: depositOperationId, movementId: 'goal-' + depositOperationId, amount: amountToDeposit,
+          date: now.toISOString(), note: noteStr?.trim() || 'Aporte a la meta',
+          sourceAccountId: depositAccountId, reconciliationStatus: 'conciliado'
+        };
+        setHistoryGoalModal({
+          ...historyGoalModal,
+          currentSaved: Number(historyGoalModal.currentSaved || 0) + amountToDeposit,
+          history: [entry, ...(historyGoalModal.history || [])]
+        });
+      }
+      toast.success(result.changed
+        ? `¡Aporte de $${amountToDeposit.toLocaleString('es-CO')} registrado en ${goal.name}!`
+        : 'Este aporte ya había sido registrado.');
       setDepositGoalModal(null);
       setDepositAmountInput('');
       setDepositNoteInput('');
-      
-      // Actualizar vista local si el modal de historial está activo
-      if (historyGoalModal && historyGoalModal.id === goal.id) {
-        setHistoryGoalModal({
-          ...historyGoalModal,
-          currentSaved: newSaved,
-          history: updatedHistory
-        });
-      }
+      setDepositAccountId('');
+      setDepositOperationId('');
     } catch (error) {
+      const message = error instanceof Error ? error.message : 'No se pudo registrar el aporte.';
+      toast.error(message);
       handleFirestoreError(error, OperationType.WRITE, `usuarios/${currentUser.uid}/metas/${goal.id}`);
     } finally {
       setDepositLoading(false);
@@ -2929,38 +2932,29 @@ export default function App() {
     if (!newGoalName.trim() || !newGoalTarget.trim()) return;
 
     const targetNum = parseNumberMask(newGoalTarget);
-    const savedNum = parseNumberMask(newGoalSaved);
     const autoAmountNum = parseNumberMask(newGoalAutoAmount);
 
     if (targetNum <= 0) return;
-    if (savedNum < 0) return;
 
     setNewGoalLoading(true);
     try {
       const goalsRef = collection(db, 'usuarios', currentUser.uid, 'metas');
-      const initialHistory = savedNum > 0 ? [{
-        id: 'init-' + Date.now(),
-        amount: savedNum,
-        date: new Date().toISOString(),
-        note: 'Ahorro inicial registrado'
-      }] : [];
 
       await addDoc(goalsRef, {
         name: newGoalName.trim(),
         targetAmount: targetNum,
-        currentSaved: savedNum,
+        currentSaved: 0,
         emoji: newGoalEmoji || '🎯',
         priority: newGoalPriority,
         autoContributionAmount: autoAmountNum > 0 ? autoAmountNum : 100000,
         autoContributionFrequency: newGoalAutoFreq,
         autoContributionEnabled: newGoalAutoEnabled,
-        history: initialHistory,
+        history: [],
         fechaCreacion: new Date().toISOString()
       });
 
       setNewGoalName('');
       setNewGoalTarget('');
-      setNewGoalSaved('');
       setNewGoalEmoji('🎯');
       setNewGoalPriority('alta');
       setNewGoalAutoAmount('100.000');
@@ -2975,34 +2969,14 @@ export default function App() {
     }
   };
 
-  // Actualizar ahorro acumulado de una meta
-  const handleUpdateSavingsGoalSaved = async (goalId: string, savedAmountStr: string) => {
-    if (!currentUser) return;
-    const savedNum = parseNumberMask(savedAmountStr);
-    if (savedNum < 0) return;
-
-    setEditingGoalLoading(true);
-    try {
-      const docRef = doc(db, 'usuarios', currentUser.uid, 'metas', goalId);
-      await updateDoc(docRef, {
-        currentSaved: savedNum
-      });
-      setEditingGoalId(null);
-      setEditingGoalSaved('');
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `usuarios/${currentUser.uid}/metas/${goalId}`);
-    } finally {
-      setEditingGoalLoading(false);
-    }
-  };
-
-  // Eliminar meta de ahorro de Firestore
+  // Eliminar solo metas sin saldo ni aportes vinculados.
   const handleDeleteSavingsGoal = async (goalId: string) => {
-    if (!currentUser) return;
+    if (!currentUser || !encryptionKey) return;
     try {
-      const docRef = doc(db, 'usuarios', currentUser.uid, 'metas', goalId);
-      await deleteDoc(docRef);
+      await deleteSavingsGoal(db, currentUser.uid, encryptionKey, goalId);
     } catch (error) {
+      const message = error instanceof Error ? error.message : 'No se pudo eliminar la meta.';
+      toast.error(message);
       handleFirestoreError(error, OperationType.DELETE, `usuarios/${currentUser.uid}/metas/${goalId}`);
     }
   };
@@ -10793,58 +10767,22 @@ export class DashboardComponent {
                                   )}
                                 </div>
 
-                                {editingGoalId === goal.id ? (
-                                  <div className="flex items-center gap-2">
-                                    <input
-                                      type="text"
-                                      value={editingGoalSaved}
-                                      onChange={(e) => setEditingGoalSaved(formatNumberMask(e.target.value))}
-                                      placeholder="Nuevo saldo acumulado"
-                                      className="flex-1 bg-slate-900 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white"
-                                    />
-                                    <button
-                                      type="button"
-                                      disabled={editingGoalLoading}
-                                      onClick={() => handleUpdateSavingsGoalSaved(goal.id, editingGoalSaved)}
-                                      className="bg-emerald-500 text-slate-950 px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
-                                    >
-                                      Guardar
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setEditingGoalId(null)}
-                                      className="bg-white/5 text-slate-300 px-3 py-1.5 rounded-xl text-xs cursor-pointer"
-                                    >
-                                      Cancelar
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <div className="flex items-center gap-2">
+                                <div className="flex items-center gap-2">
                                     <button
                                       type="button"
                                       onClick={() => {
                                         setDepositGoalModal(goal);
                                         setDepositAmountInput('');
                                         setDepositNoteInput('');
+                                        setDepositAccountId('');
+                                        setDepositOperationId(doc(collection(db, 'usuarios', currentUser!.uid, 'aportes_metas')).id);
                                       }}
                                       className="flex-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 py-2 rounded-xl text-xs font-bold cursor-pointer transition-all flex items-center justify-center gap-1.5"
                                     >
                                       <Plus className="w-3.5 h-3.5" />
                                       Registrar Aporte
                                     </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setEditingGoalId(goal.id);
-                                        setEditingGoalSaved(formatNumberMask(saved));
-                                      }}
-                                      className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-xs font-semibold cursor-pointer"
-                                      title="Editar saldo acumulado"
-                                    >
-                                      <Edit2 className="w-3.5 h-3.5" />
-                                    </button>
                                   </div>
-                                )}
                               </div>
                             );
                           })}
@@ -12276,13 +12214,6 @@ export class DashboardComponent {
                 placeholder="Monto objetivo"
                 className="w-full bg-slate-950/60 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
               />
-              <input
-                type="text"
-                value={newGoalSaved}
-                onChange={(e) => setNewGoalSaved(formatNumberMask(e.target.value))}
-                placeholder="Ahorro inicial (opcional)"
-                className="w-full bg-slate-950/60 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
-              />
               <div className="grid grid-cols-2 gap-2">
                 <select
                   value={newGoalPriority}
@@ -12321,10 +12252,20 @@ export class DashboardComponent {
           <div className="bg-slate-900 border border-white/10 rounded-2xl w-full max-w-sm p-6 shadow-2xl flex flex-col gap-4">
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <h3 className="text-sm font-black text-white uppercase">Aportar a {depositGoalModal.name}</h3>
-              <button type="button" onClick={() => setDepositGoalModal(null)} className="text-slate-400 hover:text-white cursor-pointer">
+              <button type="button" onClick={() => { setDepositGoalModal(null); setDepositOperationId(''); setDepositAccountId(''); }} className="text-slate-400 hover:text-white cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
+            <select
+              value={depositAccountId}
+              onChange={(e) => setDepositAccountId(e.target.value)}
+              className="w-full bg-slate-950/60 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
+            >
+              <option value="">Selecciona la cuenta de origen</option>
+              {accounts.filter(a => a.tipo === 'credito').map(a => (
+                <option key={a.id} value={a.id}>{a.alias || a.nombre} · Saldo: ${Number(a.saldo || 0).toLocaleString('es-CO')}</option>
+              ))}
+            </select>
             <input
               type="text"
               value={depositAmountInput}
@@ -12341,7 +12282,7 @@ export class DashboardComponent {
             />
             <button
               type="button"
-              disabled={depositLoading}
+              disabled={depositLoading || !depositAccountId || !depositOperationId}
               onClick={() => handleDepositToSavingsGoal(depositGoalModal, parseNumberMask(depositAmountInput), depositNoteInput)}
               className="w-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
             >

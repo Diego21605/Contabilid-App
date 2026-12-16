@@ -177,6 +177,7 @@ export async function mutateMovement(db: Firestore, uid: string, rawKey: CryptoK
     const entries = [{ ref, data, parsed }];
     let transferId: string | null = null;
     let payment: { id: string; interest: number; targetId: string; debtId: string; interestOnly: boolean } | null = null;
+    let goalContribution: { id: string; goalId: string; sourceId: string; amount: number; markerRef: Ref; marker: DocumentData; goalRef: Ref; goal: DocumentData } | null = null;
     if (data.paymentId != null) {
       const paymentId = validateId(data.paymentId, 'Pago');
       const marker = await tx.get(doc(db, 'usuarios', uid, 'pagos_deuda', paymentId));
@@ -206,6 +207,29 @@ export async function mutateMovement(db: Firestore, uid: string, rawKey: CryptoK
         entries.push({ ref: otherRef, data: other, parsed: otherParsed });
       }
       payment = { id: paymentId, interest, targetId, debtId, interestOnly: capital === 0 };
+    } else if (data.goalContributionId != null || data.savingsGoalId != null) {
+      if (data.goalContributionId == null || data.savingsGoalId == null || parsed.type !== 'expense') throw new Error('Aporte a meta inconsistente.');
+      const contributionId = validateId(data.goalContributionId, 'Aporte a meta');
+      const goalId = validateId(data.savingsGoalId, 'Meta');
+      const markerRef = doc(db, 'usuarios', uid, 'aportes_metas', contributionId);
+      const goalRef = doc(db, 'usuarios', uid, 'metas', goalId);
+      const [markerSnap, goalSnap] = await Promise.all([tx.get(markerRef), tx.get(goalRef)]);
+      if (!markerSnap.exists() || !goalSnap.exists()) throw new Error('Aporte a meta incompleto; requiere conciliación.');
+      const [marker, goal] = await Promise.all([
+        decryptDoc(markerSnap.data(), key), decryptDoc(goalSnap.data(), key)
+      ]);
+      const amount = moneyCents(marker.amount, 'Aporte a meta');
+      if (marker.goalId !== goalId || marker.sourceId !== parsed.accountId || marker.movementId !== ref.id ||
+          amount !== parsed.amount || marker.status !== parsed.status || ref.id !== 'goal-' + contributionId) {
+        throw new Error('Aporte a meta inconsistente; requiere conciliación.');
+      }
+      const history = Array.isArray(goal.history) ? goal.history : [];
+      const matches = history.filter((entry: any) => entry?.id === contributionId && entry?.movementId === ref.id);
+      if (matches.length !== 1 || moneyCents(matches[0].amount, 'Historial de aporte') !== amount ||
+          matches[0].sourceAccountId !== parsed.accountId || matches[0].reconciliationStatus !== parsed.status) {
+        throw new Error('Historial del aporte inconsistente; requiere conciliación.');
+      }
+      goalContribution = { id: contributionId, goalId, sourceId: parsed.accountId, amount, markerRef, marker, goalRef, goal };
     } else if (data.transferId != null) {
       transferId = validateId(data.transferId, 'Transferencia');
       if (!/^[A-Za-z0-9_-]{1,100}$/.test(transferId)) throw new Error('Identificador de transferencia inválido.');
@@ -257,8 +281,21 @@ export async function mutateMovement(db: Firestore, uid: string, rawKey: CryptoK
       const extra = await prepareAccountWrites(target, signedImpact(0, 'income', 'deuda', target.loan), 1, key, 0, payment.interest * plan.factor);
       writes.push(...extra.writes);
     }
+    if (goalContribution) {
+      const currentSaved = moneyCents(goalContribution.goal.currentSaved ?? 0, 'Saldo de la meta');
+      const nextSaved = currentSaved + goalContribution.amount * plan.factor;
+      if (!Number.isSafeInteger(nextSaved) || nextSaved < 0) throw new Error('La reversión dejaría un saldo de meta inválido.');
+      const history = Array.isArray(goalContribution.goal.history) ? goalContribution.goal.history : [];
+      const updatedHistory = history.map((entry: any) => entry?.id === goalContribution!.id && entry?.movementId === ref.id
+        ? { ...entry, reconciliationStatus: action.kind === 'delete' ? 'eliminado' : plan.target }
+        : entry);
+      writes.push({ ref: goalContribution.goalRef, data: await encryptDoc({ ...goalContribution.goal, currentSaved: nextSaved / 100, history: updatedHistory }, key) });
+      writes.push({ ref: goalContribution.markerRef, data: await encryptDoc({
+        ...goalContribution.marker, status: action.kind === 'delete' ? 'eliminado' : plan.target
+      }, key) });
+    }
     if (new Set(writes.map(w => w.ref.path)).size !== writes.length) throw new Error('Documentos vinculados duplicados; requiere conciliación.');
-    const history = await encryptDoc({ action: action.kind, previousStatus: parsed.status, nextStatus: plan.target, transferId, paymentId: payment?.id ?? null, effects, fechaCreacion: at }, key);
+    const history = await encryptDoc({ action: action.kind, previousStatus: parsed.status, nextStatus: plan.target, transferId, paymentId: payment?.id ?? null, goalContributionId: goalContribution?.id ?? null, effects, fechaCreacion: at }, key);
     // All reads, validation and encryption finish before any writes. A failed
     // commit leaves movements, accounts, linked debts and history untouched.
     for (const write of writes) tx.set(write.ref, write.data);
