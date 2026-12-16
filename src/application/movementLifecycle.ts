@@ -77,23 +77,79 @@ export async function prepareAccountWrites(account: LinkedAccount, impact: Accou
 
 // New ordinary movements record the exact financial effect and commit with
 // the account and linked debt. No rounding/clamping of unrecorded amounts.
-export async function recordAccountMovement(db: Firestore, uid: string, rawKey: CryptoKey | null, data: MovementRecord): Promise<string> {
+function validateNewMovement(uid: string, rawKey: CryptoKey | null, data: MovementRecord) {
   const key = requireEncryptionKey(rawKey);
   validateId(uid, 'Usuario');
   if (data.isOpening === true || data.movementKind === 'opening' || data.type === 'opening' || data.tipo === 'apertura') throw new Error('Las aperturas se registran al crear la cuenta.');
   if (data.transferId != null || data.paymentId != null) throw new Error('Usa el servicio de operaciones vinculadas.');
   const parsed = readMovement(data);
   if (parsed.status === 'anulado') throw new Error('No se puede registrar un movimiento anulado.');
-  const movementRef = doc(collection(db, 'usuarios', uid, 'movimientos'));
-  await runTransaction(db, async tx => {
+  return { key, parsed };
+}
+
+async function commitNewMovement(db: Firestore, uid: string, key: CryptoKey, data: MovementRecord, movementRef: Ref,
+  recurring?: { templateId: string; occurrenceDate: string; instanceKey: string }): Promise<boolean> {
+  return runTransaction(db, async tx => {
+    if (recurring) {
+      const existingSnapshot = await tx.get(movementRef);
+      if (existingSnapshot.exists()) {
+        const existing = await decryptDoc(existingSnapshot.data(), key);
+        if (existing.recurringInstanceKey !== recurring.instanceKey ||
+            existing.recurringTemplateId !== recurring.templateId ||
+            existing.recurringInstanceDate !== recurring.occurrenceDate) {
+          throw new Error('El identificador de esta instancia recurrente ya está ocupado.');
+        }
+        return false;
+      }
+    }
+
+    const parsed = readMovement(data);
     const account = await readAccount(tx, db, uid, parsed.accountId, key);
     const impact = signedImpact(parsed.amount, parsed.type, account.accountType, account.loan);
     const prepared = await prepareAccountWrites(account, impact, 1, key, 1);
-    const encrypted = await encryptDoc({ ...data, accountImpact: impact, reconciliationStatus: parsed.status, estadoConciliacion: parsed.status }, key);
+    const encrypted = await encryptDoc({
+      ...data,
+      ...(recurring ?? {}),
+      ...(recurring ? { recurringInstanceKey: recurring.instanceKey, recurringInstanceDate: recurring.occurrenceDate } : {}),
+      accountImpact: impact,
+      reconciliationStatus: parsed.status,
+      estadoConciliacion: parsed.status
+    }, key);
     for (const write of prepared.writes) tx.set(write.ref, write.data);
     tx.set(movementRef, encrypted);
+    return true;
   });
+}
+
+export async function recordAccountMovement(db: Firestore, uid: string, rawKey: CryptoKey | null, data: MovementRecord): Promise<string> {
+  const { key } = validateNewMovement(uid, rawKey, data);
+  const movementRef = doc(collection(db, 'usuarios', uid, 'movimientos'));
+  await commitNewMovement(db, uid, key, data, movementRef);
   return movementRef.id;
+}
+
+async function recurringMovementDocumentId(uid: string, templateId: string, occurrenceDate: string): Promise<string> {
+  const instanceKey = uid + ':' + templateId + ':' + occurrenceDate;
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(instanceKey));
+  const hex = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('');
+  return 'recurring-' + hex;
+}
+
+export async function recordRecurringAccountMovement(
+  db: Firestore,
+  uid: string,
+  rawKey: CryptoKey | null,
+  data: MovementRecord,
+  templateId: string,
+  occurrenceDate: string
+): Promise<boolean> {
+  const { key } = validateNewMovement(uid, rawKey, data);
+  validateId(templateId, 'Plantilla recurrente');
+  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(occurrenceDate)) throw new Error('Fecha de recurrencia inválida.');
+  const instanceKey = templateId + ':' + occurrenceDate;
+  const movementId = await recurringMovementDocumentId(uid, templateId, occurrenceDate);
+  const movementRef = doc(db, 'usuarios', uid, 'movimientos', movementId);
+  return commitNewMovement(db, uid, key, data, movementRef, { templateId, occurrenceDate, instanceKey });
 }
 
 export async function mutateMovement(db: Firestore, uid: string, rawKey: CryptoKey | null, id: string, action: MovementAction) {
