@@ -3022,16 +3022,10 @@ export default function App() {
   const calculateDaysLeft = (dueDateStr: string): number | null => {
     if (!dueDateStr) return null;
     try {
-      const today = new Date('2026-07-02T08:18:18-07:00'); // Hora base de la sesión actual
-      const targetDate = new Date(dueDateStr);
-      if (isNaN(targetDate.getTime())) return null;
-      
-      const tStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-      const tEnd = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate());
-      
-      const diffTime = tEnd.getTime() - tStart.getTime();
-      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-      return diffDays;
+      const todayDateKey = getFinancialDateKey(new Date());
+      const dueDateKey = getFinancialDateKey(dueDateStr);
+      if (!todayDateKey || !dueDateKey) return null;
+      return differenceInFinancialDays(todayDateKey, dueDateKey);
     } catch {
       return null;
     }
@@ -3041,7 +3035,9 @@ export default function App() {
   const formatDueDateSpanish = (dateStr: string): string => {
     if (!dateStr) return '';
     try {
-      const parts = dateStr.split('-');
+      const dateKey = getFinancialDateKey(dateStr);
+      if (!dateKey) return dateStr;
+      const parts = dateKey.split('-');
       if (parts.length === 3) {
         const day = parseInt(parts[2], 10);
         const monthIndex = parseInt(parts[1], 10) - 1;
@@ -3058,7 +3054,8 @@ export default function App() {
   const formatDateDisplay = (dateStr: string): string => {
     if (!dateStr) return '';
     try {
-      const cleanDate = dateStr.includes('T') ? dateStr.split('T')[0] : dateStr;
+      const cleanDate = getFinancialDateKey(dateStr);
+      if (!cleanDate) return dateStr;
       const parts = cleanDate.split('-');
       if (parts.length === 3) {
         return `${parts[2]}/${parts[1]}/${parts[0]}`;
