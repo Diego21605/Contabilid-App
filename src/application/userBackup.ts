@@ -24,9 +24,12 @@ function cleanDocumentData(value: unknown): Record<string, unknown> {
 }
 
 export class BackupRestoreError extends Error {
-  constructor(public readonly restoredCount: number, cause: unknown) {
+  public readonly restoredCount: number;
+
+  constructor(restoredCount: number, cause: unknown) {
     super('La restauración del respaldo se detuvo después de ' + restoredCount + ' documentos.', { cause });
     this.name = 'BackupRestoreError';
+    this.restoredCount = restoredCount;
   }
 }
 
