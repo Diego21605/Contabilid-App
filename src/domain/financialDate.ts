@@ -84,3 +84,14 @@ export function getFinancialWeekStartKey(value: unknown = new Date()): string {
   const mondayOffset = (date.getUTCDay() + 6) % 7;
   return addFinancialDays(dateKey, -mondayOffset);
 }
+
+export function differenceInFinancialDays(fromDateKey: string, toDateKey: string): number {
+  const from = validDateKey(fromDateKey);
+  const to = validDateKey(toDateKey);
+  if (!from || !to) throw new Error('Fecha contable inválida.');
+  const [fromYear, fromMonth, fromDay] = from.split('-').map(Number);
+  const [toYear, toMonth, toDay] = to.split('-').map(Number);
+  const fromUtc = Date.UTC(fromYear, fromMonth - 1, fromDay);
+  const toUtc = Date.UTC(toYear, toMonth - 1, toDay);
+  return Math.round((toUtc - fromUtc) / 86400000);
+}
