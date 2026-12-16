@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  addFinancialDays, dateOnlyToUtcIso, getFinancialDateKey, getFinancialMonthKey,
+  addFinancialDays, dateOnlyToUtcIso, differenceInFinancialDays, getFinancialDateKey, getFinancialMonthKey,
   getMovementDateKey, getFinancialMonthKeyAtOffset, getFinancialWeekStartKey, normalizeUtcTimestamp
 } from '../src/domain/financialDate';
 
@@ -34,4 +34,9 @@ test('calendar offsets remain in Colombia time across year and week boundaries',
   assert.equal(getFinancialMonthKeyAtOffset('2025-12-15T12:00:00.000Z', 1), '2026-01');
   assert.equal(getFinancialWeekStartKey('2026-06-01T04:59:59.999Z'), '2026-05-25');
   assert.equal(getFinancialWeekStartKey('2026-06-01T05:00:00.000Z'), '2026-06-01');
+});
+
+test('financial day distance remains stable across month and year changes', () => {
+  assert.equal(differenceInFinancialDays('2025-12-31', '2026-01-01'), 1);
+  assert.equal(differenceInFinancialDays('2026-06-01', '2026-05-31'), -1);
 });
