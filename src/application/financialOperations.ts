@@ -118,20 +118,20 @@ export async function updateLinkedDebt(db: Firestore, uid: string, rawKey: Crypt
     const debtSnap = await tx.get(debtRef);
     if (!debtSnap.exists()) throw new Error('Deuda no encontrada.');
     const debt = await decryptDoc(debtSnap.data(), key);
-    const accountRef = doc(db, 'usuarios', uid, 'cuentas', validateId(debt.accountId, 'Cuenta vinculada'));
-    const accountSnap = await tx.get(accountRef);
-    if (!accountSnap.exists()) throw new Error('Cuenta vinculada no encontrada.');
-    const account = await decryptDoc(accountSnap.data(), key);
-    if (account.tipo !== 'deuda' || account.debtId !== debtId) throw new Error('Vinculación de deuda inválida.');
-    const isCard = account.isCreditCard === true || account.subtipo === 'tarjeta_credito' || account.icono === 'credit-card' || account.creditLimit != null;
-    if (isCard && account.creditLimit != null && balance > moneyCents(account.creditLimit, 'Cupo')) throw new Error('Saldo de tarjeta excede el cupo.');
+    const account = await readAccount(tx, db, uid, validateId(debt.accountId, 'Cuenta vinculada'), key, true);
+    if (account.accountType !== 'deuda' || account.debt?.ref.id !== debtId) throw new Error('Vinculación de deuda inválida.');
+    const isCard = !account.loan;
+    const updatedLimit = isCard ? moneyCents(changes.originalDebt, 'Cupo') : undefined;
+    if (isCard && (updatedLimit === undefined || updatedLimit <= 0 || balance > updatedLimit)) throw new Error('El saldo de tarjeta no puede superar el cupo disponible.');
     const changed = debt.balance !== changes.balance || debt.originalDebt !== changes.originalDebt ||
-      account.saldo !== changes.balance;
-    const loanFields = isCard ? {} : { originalDebt: changes.originalDebt, originalDebtAmount: changes.originalDebt, paidAmount: (original - balance) / 100 };
+      account.data.saldo !== changes.balance;
+    const loanFields = isCard
+      ? { creditLimit: changes.originalDebt, originalDebt: changes.originalDebt }
+      : { originalDebt: changes.originalDebt, originalDebtAmount: changes.originalDebt, paidAmount: (original - balance) / 100 };
     const [accountData, debtData] = await Promise.all([
-      encryptDoc({ ...account, ...loanFields, saldo: changes.balance, ...(changed ? { ledgerInvalidated: true } : {}) }, key),
+      encryptDoc({ ...account.data, ...loanFields, saldo: changes.balance, ...(changed ? { ledgerInvalidated: true } : {}) }, key),
       encryptDoc({ ...debt, ...changes, ...loanFields }, key)
     ]);
-    tx.set(accountRef, accountData); tx.set(debtRef, debtData);
+    tx.set(account.ref, accountData); tx.set(debtRef, debtData);
   });
 }

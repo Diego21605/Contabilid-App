@@ -6,6 +6,7 @@ import { getFirestore, connectFirestoreEmulator, doc, setDoc, getDoc, collection
 import { deriveKeyFromGoogleUid, encryptDoc, decryptDoc } from '../../src/security';
 import { transferFunds, type TransferRequest } from '../../src/application/transferFunds';
 import { mutateMovement, recordAccountMovement } from '../../src/application/movementLifecycle';
+import { createAccountWithOpening } from '../../src/application/recalculateBalance';
 
 const projectId = 'demo-contabilid-app';
 if (!process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_AUTH_EMULATOR_HOST) {
@@ -83,6 +84,28 @@ test('insufficient balance and missing target do not persist partial changes', a
     assert.equal((await f.read('a')).saldo, 1000000);
     assert.equal((await f.read('b')).saldo, 200000);
     assert.equal((await getDocs(f.movements)).size, 0);
+  } finally { await f.close(); }
+});
+
+test('a card transfer cannot exceed its remaining limit and leaves both accounts unchanged', async () => {
+  const f = await fixture();
+  try {
+    const cardId = await createAccountWithOpening(f.db, f.uid, f.key, {
+      tipo: 'deuda', subtipo: 'tarjeta_credito', isCreditCard: true, creditLimit: 5000000, saldo: 4500000
+    }, { balance: 4500000, originalDebt: 5000000, originalDebtAmount: 5000000, interestPaidYear: 0 }, {
+      accountId: '', cuentaId: '', monto: 4500000, amount: 4500000, tipo: 'egreso', type: 'expense',
+      descripcion: 'Saldo inicial adeudado', description: 'Saldo inicial adeudado', fecha: '2026-12-10', fechaCreacion: '2026-12-10T12:00:00.000Z'
+    });
+    const card = await decryptDoc((await getDoc(f.account(cardId))).data(), f.key);
+    const debt = await decryptDoc((await getDoc(f.debt(card.debtId))).data(), f.key);
+    const openingCount = (await getDocs(f.movements)).size;
+    await assert.rejects(transferFunds(f.db, f.uid, f.key, {
+      sourceId: cardId, targetId: 'b', amount: 800000, date: '2026-12-10', dateISO: '2026-12-10T12:00:00.000Z', description: 'Card transfer', operationId: 'over-limit-card'
+    }), /cupo/i);
+    assert.equal((await decryptDoc((await getDoc(f.account(cardId))).data(), f.key)).saldo, 4500000);
+    assert.equal((await decryptDoc((await getDoc(f.account('b'))).data(), f.key)).saldo, 200000);
+    assert.equal((await decryptDoc((await getDoc(f.debt(card.debtId))).data(), f.key)).balance, debt.balance);
+    assert.equal((await getDocs(f.movements)).size, openingCount);
   } finally { await f.close(); }
 });
 
@@ -250,3 +273,4 @@ test('unknown legacy debt impact and legacy annulment cannot be guessed or reapp
     assert.equal((await getDocs(history(f))).size, 0);
   } finally { await f.close(); }
 });
+

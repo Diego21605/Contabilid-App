@@ -2,8 +2,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import { transferFunds } from './application/transferFunds';
 import { mutateMovement, recordAccountMovement } from './application/movementLifecycle';
 import { executeAutomaticDebit, payDebt, updateLinkedDebt } from './application/financialOperations';
-import { createAccountWithOpening, previewBalance, applyBalancePreview } from './application/recalculateBalance';
+import { createAccountWithOpening, migrateTrackedOpeningMovements, previewBalance, applyBalancePreview } from './application/recalculateBalance';
 import { nextStatus, statusOf } from './domain/movementLifecycle';
+import { accountBalanceDelta, isAccountExpense, isAccountIncome, isFinancialExpense, isFinancialIncome, isInternalTransfer, isOpeningMovement, sumFinancialExpense, sumFinancialIncome } from './domain/financialActivity';
 import jsPDF from 'jspdf';
 import {
   isCreditCardAccount,
@@ -174,16 +175,26 @@ interface TransactionSplit {
 interface Transaction {
   id: string;
   amount: number;
-  type: 'income' | 'expense' | 'transfer';
+  monto?: number;
+  tipo?: string;
+  type: 'income' | 'expense' | 'transfer' | 'opening';
   category: string;
+  categoria?: string;
   description: string;
+  descripcion?: string;
   date: string;
+  fecha?: string;
   accountId?: string;
   cuentaId?: string;
   attachment?: string;
   attachmentName?: string;
   adjunto?: string;
   reconciliationStatus?: 'conciliado' | 'pendiente' | 'anulado';
+  movementKind?: 'opening' | 'transfer' | 'debt_payment' | string;
+  isOpening?: boolean;
+  transferId?: string;
+  paymentId?: string;
+  openingBalance?: number;
   tags?: string[];
   locationName?: string;
   locationCity?: string;
@@ -582,7 +593,7 @@ export default function App() {
   const [newDebtBalance, setNewDebtBalance] = useState('');
   const [newDebtMinPayment, setNewDebtMinPayment] = useState('');
   const [newDebtStartDate, setNewDebtStartDate] = useState('');
-  const [newDebtType, setNewDebtType] = useState('Tarjeta de Crédito');
+  const [newDebtType, setNewDebtType] = useState('card');
   const [newDebtDueDate, setNewDebtDueDate] = useState('');
   const [newDebtInterestRate, setNewDebtInterestRate] = useState('28');
   const [newDebtLoading, setNewDebtLoading] = useState(false);
@@ -1114,11 +1125,11 @@ export default function App() {
    </Row>
    <Row>
     <Cell><Data ss:Type="String">Total Ingresos Acumulados</Data></Cell>
-    <Cell><Data ss:Type="Number">${transactions.filter(t => t.type === 'income' || t.tipo === 'ingreso').reduce((sum, t) => sum + (t.amount || t.monto || 0), 0)}</Data></Cell>
+    <Cell><Data ss:Type="Number">${transactions.filter(isFinancialIncome).reduce((sum, t) => sum + (t.amount || t.monto || 0), 0)}</Data></Cell>
    </Row>
    <Row>
     <Cell><Data ss:Type="String">Total Egresos Acumulados</Data></Cell>
-    <Cell><Data ss:Type="Number">${transactions.filter(t => t.type === 'expense' || t.tipo === 'egreso').reduce((sum, t) => sum + (t.amount || t.monto || 0), 0)}</Data></Cell>
+    <Cell><Data ss:Type="Number">${transactions.filter(isFinancialExpense).reduce((sum, t) => sum + (t.amount || t.monto || 0), 0)}</Data></Cell>
    </Row>
    <Row>
     <Cell><Data ss:Type="String">Cuentas Registradas</Data></Cell>
@@ -1617,11 +1628,11 @@ export default function App() {
     });
 
     const barIncome = currentMonthTxs
-      .filter(t => t.type === 'income')
+      .filter(isFinancialIncome)
       .reduce((sum, t) => sum + t.amount, 0);
 
     const barExpense = currentMonthTxs
-      .filter(t => t.type === 'expense')
+      .filter(isFinancialExpense)
       .reduce((sum, t) => sum + t.amount, 0);
 
     const chartTextColor = userProfileTheme === 'light' ? '#1e293b' : '#cbd5e1';
@@ -1669,7 +1680,7 @@ export default function App() {
     // Calcular gastos por categoría del mes actual
     const expensesByCategory: Record<string, number> = {};
     currentMonthTxs
-      .filter(t => t.type === 'expense')
+      .filter(isFinancialExpense)
       .forEach(t => {
         expensesByCategory[t.category] = (expensesByCategory[t.category] || 0) + t.amount;
       });
@@ -1834,13 +1845,14 @@ export default function App() {
           // Soportar campos tanto en español (de Angular) como en inglés para total compatibilidad
           const monto = data?.monto !== undefined ? data.monto : (data?.amount || 0);
           const tipo = data?.tipo !== undefined ? data.tipo : (data?.type || 'egreso');
+          const isOpening = isOpeningMovement(data || {});
           const fecha = data?.fecha || data?.date || new Date().toISOString();
           
           return {
             ...data,
             id: doc.id,
             amount: monto,
-            type: (tipo === 'ingreso' || tipo === 'income') ? 'income' : 'expense',
+            type: isOpening ? 'opening' : ((tipo === 'ingreso' || tipo === 'income') ? 'income' : 'expense'),
             category: data?.categoria || data?.category || 'Otros',
             description: data?.descripcion || data?.description || '',
             date: fecha,
@@ -2089,6 +2101,7 @@ export default function App() {
             creditLimit: data?.creditLimit !== undefined ? Number(data?.creditLimit) : undefined,
             initialDebt: data?.initialDebt !== undefined ? Number(data?.initialDebt) : undefined,
             isCreditCard: isCC,
+            debtId: data?.debtId || '',
             fechaCreacion: data?.fechaCreacion,
             color: data?.color || 'emerald',
             icono: data?.icono || (isCC ? 'credit-card' : 'wallet'),
@@ -2108,6 +2121,13 @@ export default function App() {
     });
 
     return unsubscribe;
+  }, [currentUser, encryptionKey]);
+
+  useEffect(() => {
+    if (!currentUser || !encryptionKey) return;
+    migrateTrackedOpeningMovements(db, currentUser.uid, encryptionKey).catch(error => {
+      console.error('No fue posible migrar las aperturas verificables:', error);
+    });
   }, [currentUser, encryptionKey]);
 
   // Escuchar suscripciones en tiempo real desde Firestore + auto-seeding
@@ -3063,13 +3083,17 @@ export default function App() {
     const balanceNum = parseNumberMask(newDebtBalance);
     const originalDebtNum = newDebtOriginal ? parseNumberMask(newDebtOriginal) : balanceNum;
     const minPaymentNum = parseNumberMask(newDebtMinPayment);
+    const isCard = newDebtType === 'card';
 
     if (balanceNum <= 0) {
       toast.error('Por favor ingrese un saldo de deuda válido.');
       return;
     }
-    if (originalDebtNum < balanceNum) {
-      toast.error('El monto original no puede ser menor al saldo pendiente actual.');
+    const debtValidation = isCard
+      ? validateCreditCardCreation(originalDebtNum, balanceNum)
+      : validateLoanCreation(originalDebtNum, Math.max(0, originalDebtNum - balanceNum));
+    if (!debtValidation.valid) {
+      toast.error(debtValidation.error || 'El cupo o el monto original de la deuda no es válido.');
       return;
     }
     if (minPaymentNum <= 0) {
@@ -3085,8 +3109,9 @@ export default function App() {
       await createAccountWithOpening(db, currentUser.uid, encryptionKey, {
         nombre: newDebtName.trim(),
         tipo: 'deuda',
-        subtipo: 'deudas',
+        subtipo: isCard ? 'tarjeta_credito' : 'deudas',
         saldo: balanceNum,
+        ...(isCard ? { isCreditCard: true, creditLimit: originalDebtNum, initialDebt: balanceNum } : {}),
         color: newDebtType === 'card' ? 'rose' : 'purple',
         icono: newDebtType === 'card' ? 'credit-card' : 'landmark',
         fechaCreacion: startDateIso,
@@ -3137,6 +3162,12 @@ export default function App() {
   const handleUpdateDebt = async (debtId: string) => {
     if (!currentUser) return;
     const balanceNum = parseNumberMask(editingDebtBalance);
+    const linkedAccount = accounts.find(account => account.debtId === debtId);
+    const editingCard = linkedAccount?.isCreditCard === true || dbDebts.find(debt => debt.id === debtId)?.type === 'card';
+    if (editingCard && !editingDebtOriginal.trim()) {
+      toast.error('Ingresa el cupo total de la tarjeta para validar el saldo.');
+      return;
+    }
     const originalDebtNum = editingDebtOriginal ? parseNumberMask(editingDebtOriginal) : balanceNum;
     const minPaymentNum = parseNumberMask(editingDebtMinPayment);
     const interestRateNum = editingDebtInterestRate ? parseFloat(editingDebtInterestRate) : 28;
@@ -3145,8 +3176,11 @@ export default function App() {
       toast.error('Por favor ingrese un saldo de deuda válido.');
       return;
     }
-    if (originalDebtNum < balanceNum) {
-      toast.error('El monto original no puede ser menor al saldo pendiente actual.');
+    const debtValidation = editingCard
+      ? validateCreditCardCreation(originalDebtNum, balanceNum)
+      : validateLoanCreation(originalDebtNum, Math.max(0, originalDebtNum - balanceNum));
+    if (!debtValidation.valid) {
+      toast.error(debtValidation.error || 'El cupo o el monto de la deuda no es válido.');
       return;
     }
     if (minPaymentNum < 0) {
@@ -3354,7 +3388,7 @@ export default function App() {
 
     return transactions
       .filter(tx => {
-        const isExpense = tx.type === 'expense' || (tx as any).tipo === 'egreso';
+        const isExpense = isFinancialExpense(tx);
         if (!isExpense) return false;
 
         const txDateStr = tx.date || (tx as any).fecha || '';
@@ -3391,7 +3425,7 @@ export default function App() {
 
     return transactions
       .filter(tx => {
-        const isExpense = tx.type === 'expense' || (tx as any).tipo === 'egreso';
+        const isExpense = isFinancialExpense(tx);
         if (!isExpense) return false;
 
         const txDateStr = tx.date || (tx as any).fecha || '';
@@ -3411,7 +3445,7 @@ export default function App() {
     const twelveMonthsAgo = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
 
     const matchingTxs = transactions.filter(tx => {
-      const isExpense = tx.type === 'expense' || (tx as any).tipo === 'egreso';
+      const isExpense = isFinancialExpense(tx);
       if (!isExpense) return false;
 
       const txDateStr = tx.date || (tx as any).fecha || '';
@@ -3532,7 +3566,7 @@ export default function App() {
 
       const monthSpend = transactions
         .filter(tx => {
-          const isExpense = tx.type === 'expense' || (tx as any).tipo === 'egreso';
+          const isExpense = isFinancialExpense(tx);
           if (!isExpense) return false;
 
           const txDateStr = tx.date || (tx as any).fecha || '';
@@ -4165,7 +4199,7 @@ export default function App() {
     const currentMonthYear = new Date().toISOString().slice(0, 7); // e.g. "2026-07"
     
     // Buscar transacciones marcadas como recurrentes
-    const userRecurring = transactions.filter(t => t.isRecurring);
+    const userRecurring = transactions.filter(t => t.isRecurring && !isOpeningMovement(t) && !isInternalTransfer(t) && !t.paymentId);
     if (userRecurring.length === 0) {
       toast('No tienes movimientos recurrentes configurados. Marca "Repetir periódicamente" al crear un movimiento para automatizarlo.', { icon: 'ℹ️' });
       return;
@@ -4223,13 +4257,8 @@ export default function App() {
   };
 
   // Cálculos financieros
-  const totalIncome = transactions
-    .filter(t => t.type === 'income')
-    .reduce((sum, t) => sum + t.amount, 0);
-
-  const totalExpense = transactions
-    .filter(t => t.type === 'expense')
-    .reduce((sum, t) => sum + t.amount, 0);
+  const totalIncome = sumFinancialIncome(transactions);
+  const totalExpense = sumFinancialExpense(transactions);
 
   const currentBalance = totalIncome - totalExpense;
 
@@ -6203,8 +6232,8 @@ export class DashboardComponent {
 
                   // 2. Cálculos para el Score de Salud Financiera
                   const summary = calculateFinancialSummary(accounts, dbDebts);
-                  const totInc = transactions.filter(t => t.type === 'income' || t.tipo === 'ingreso').reduce((sum, t) => sum + t.amount, 0);
-                  const totExp = transactions.filter(t => t.type === 'expense' || t.tipo === 'egreso').reduce((sum, t) => sum + t.amount, 0);
+                  const totInc = transactions.filter(isFinancialIncome).reduce((sum, t) => sum + t.amount, 0);
+                  const totExp = transactions.filter(isFinancialExpense).reduce((sum, t) => sum + t.amount, 0);
                   const totSav = dbSavingsGoals.reduce((sum, s) => sum + s.currentSaved, 0);
                   const totDeb = summary.totalLiabilities;
                   const hasStatsActivity = accounts.length > 0 || transactions.length > 0 || dbDebts.length > 0 || dbSavingsGoals.length > 0;
@@ -6304,7 +6333,7 @@ export class DashboardComponent {
                     let compliantCount = 0;
                     dbBudgets.forEach(b => {
                       const catExpense = currentMonthTxs
-                        .filter(t => (t.type === 'expense' || t.tipo === 'egreso') && t.category === b.category)
+                        .filter(t => isFinancialExpense(t) && t.category === b.category)
                         .reduce((sum, t) => sum + t.amount, 0);
                       if (catExpense <= b.maxAmount) {
                         compliantCount++;
@@ -6343,7 +6372,7 @@ export class DashboardComponent {
                   // 3. Dynamic Insights Generation
                   const expensesByCategory: Record<string, number> = {};
                   currentMonthTxs
-                    .filter(t => t.type === 'expense' || t.tipo === 'egreso')
+                    .filter(isFinancialExpense)
                     .forEach(t => {
                       expensesByCategory[t.category] = (expensesByCategory[t.category] || 0) + t.amount;
                     });
@@ -6417,7 +6446,7 @@ export class DashboardComponent {
                     // Cargar históricos generales de egresos
                     const allTimeExpenses: Record<string, number> = {};
                     transactions
-                      .filter(t => t.type === 'expense' || t.tipo === 'egreso')
+                      .filter(isFinancialExpense)
                       .forEach(t => {
                         allTimeExpenses[t.category] = (allTimeExpenses[t.category] || 0) + t.amount;
                       });
@@ -6470,7 +6499,7 @@ export class DashboardComponent {
                     });
                     
                     const monthlyExpenses = txsInMonth
-                      .filter(t => t.type === 'expense' || t.tipo === 'egreso')
+                      .filter(isFinancialExpense)
                       .reduce((sum, t) => sum + t.amount, 0);
                     
                     totalHistoricalExpenses += monthlyExpenses;
@@ -6717,15 +6746,15 @@ export class DashboardComponent {
                             <div className="flex flex-col gap-1.5">
                               <div className="flex justify-between text-xs">
                                 <span className="text-slate-400">Total Ingresos Mensuales (Mes Actual)</span>
-                                <strong className="text-emerald-400 font-mono">${(currentMonthTxs.filter(t => t.type === 'income' || t.tipo === 'ingreso').reduce((sum, t) => sum + t.amount, 0)).toLocaleString('es-CO')}</strong>
+                                <strong className="text-emerald-400 font-mono">${(currentMonthTxs.filter(isFinancialIncome).reduce((sum, t) => sum + t.amount, 0)).toLocaleString('es-CO')}</strong>
                               </div>
                               <div className="w-full h-3 bg-white/5 rounded-full overflow-hidden border border-white/5">
                                 <div 
                                   className="h-full bg-emerald-500 rounded-full transition-all duration-500" 
                                   style={{ 
                                     width: `${(() => {
-                                      const inc = currentMonthTxs.filter(t => t.type === 'income' || t.tipo === 'ingreso').reduce((sum, t) => sum + t.amount, 0);
-                                      const exp = currentMonthTxs.filter(t => t.type === 'expense' || t.tipo === 'egreso').reduce((sum, t) => sum + t.amount, 0);
+                                      const inc = currentMonthTxs.filter(isFinancialIncome).reduce((sum, t) => sum + t.amount, 0);
+                                      const exp = currentMonthTxs.filter(isFinancialExpense).reduce((sum, t) => sum + t.amount, 0);
                                       const m = Math.max(inc, exp, 1);
                                       return (inc / m) * 100;
                                     })()}%` 
@@ -6738,15 +6767,15 @@ export class DashboardComponent {
                             <div className="flex flex-col gap-1.5">
                               <div className="flex justify-between text-xs">
                                 <span className="text-slate-400">Total Gastos/Egresos Mensuales (Mes Actual)</span>
-                                <strong className="text-rose-400 font-mono">${(currentMonthTxs.filter(t => t.type === 'expense' || t.tipo === 'egreso').reduce((sum, t) => sum + t.amount, 0)).toLocaleString('es-CO')}</strong>
+                                <strong className="text-rose-400 font-mono">${(currentMonthTxs.filter(isFinancialExpense).reduce((sum, t) => sum + t.amount, 0)).toLocaleString('es-CO')}</strong>
                               </div>
                               <div className="w-full h-3 bg-white/5 rounded-full overflow-hidden border border-white/5">
                                 <div 
                                   className="h-full bg-rose-500 rounded-full transition-all duration-500" 
                                   style={{ 
                                     width: `${(() => {
-                                      const inc = currentMonthTxs.filter(t => t.type === 'income' || t.tipo === 'ingreso').reduce((sum, t) => sum + t.amount, 0);
-                                      const exp = currentMonthTxs.filter(t => t.type === 'expense' || t.tipo === 'egreso').reduce((sum, t) => sum + t.amount, 0);
+                                      const inc = currentMonthTxs.filter(isFinancialIncome).reduce((sum, t) => sum + t.amount, 0);
+                                      const exp = currentMonthTxs.filter(isFinancialExpense).reduce((sum, t) => sum + t.amount, 0);
                                       const m = Math.max(inc, exp, 1);
                                       return (exp / m) * 100;
                                     })()}%` 
@@ -7039,12 +7068,12 @@ export class DashboardComponent {
                               return !isNaN(d.getTime()) && d.getFullYear() === prevYear && d.getMonth() === prevMonth;
                             });
 
-                            const incCurrent = currentMonthTxs.filter(t => t.type === 'income' || (t as any).tipo === 'ingreso').reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
-                            const expCurrent = currentMonthTxs.filter(t => t.type === 'expense' || (t as any).tipo === 'egreso').reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
+                            const incCurrent = currentMonthTxs.filter(isFinancialIncome).reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
+                            const expCurrent = currentMonthTxs.filter(isFinancialExpense).reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
                             const netCurrent = incCurrent - expCurrent;
 
-                            const incPrev = prevMonthTxs.filter(t => t.type === 'income' || (t as any).tipo === 'ingreso').reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
-                            const expPrev = prevMonthTxs.filter(t => t.type === 'expense' || (t as any).tipo === 'egreso').reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
+                            const incPrev = prevMonthTxs.filter(isFinancialIncome).reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
+                            const expPrev = prevMonthTxs.filter(isFinancialExpense).reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
                             const netPrev = incPrev - expPrev;
 
                             const incDiff = incCurrent - incPrev;
@@ -7123,7 +7152,7 @@ export class DashboardComponent {
 
                           // 3. REPORTE DE IMPUESTOS PERSONALES
                           if (reportType === 'impuestos') {
-                            const grossIncome = transactions.filter(t => t.type === 'income' || t.tipo === 'ingreso').reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
+                            const grossIncome = transactions.filter(isFinancialIncome).reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
                             const deductibleHealth = grossIncome > 0 ? Math.round(grossIncome * 0.04) : 0;
                             const deductiblePension = grossIncome > 0 ? Math.round(grossIncome * 0.04) : 0;
                             const estimatedTaxable = Math.max(0, grossIncome - deductibleHealth - deductiblePension);
@@ -7178,8 +7207,8 @@ export class DashboardComponent {
                                       const d = new Date(dStr);
                                       return !isNaN(d.getTime()) && d.getFullYear() === currentYear && d.getMonth() === i;
                                     });
-                                    const inc = monthTxs.filter(t => t.type === 'income' || (t as any).tipo === 'ingreso').reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
-                                    const exp = monthTxs.filter(t => t.type === 'expense' || (t as any).tipo === 'egreso').reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
+                                    const inc = monthTxs.filter(isFinancialIncome).reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
+                                    const exp = monthTxs.filter(isFinancialExpense).reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
                                     const net = inc - exp;
                                     return (
                                       <div key={i} className="p-2.5 text-xs grid grid-cols-12 gap-2 hover:bg-white/5">
@@ -7260,8 +7289,8 @@ export class DashboardComponent {
 
                           // 7. DASHBOARD IMPRIMIBLE (Hoja Ejecutiva)
                           if (reportType === 'dashboard-imprimible') {
-                            const inc = transactions.filter(t => t.type === 'income' || t.tipo === 'ingreso').reduce((s, t) => s + t.amount, 0);
-                            const exp = transactions.filter(t => t.type === 'expense' || t.tipo === 'egreso').reduce((s, t) => s + t.amount, 0);
+                            const inc = transactions.filter(isFinancialIncome).reduce((s, t) => s + t.amount, 0);
+                            const exp = transactions.filter(isFinancialExpense).reduce((s, t) => s + t.amount, 0);
                             return (
                               <div className="p-6 bg-slate-950 border border-white/10 rounded-xl flex flex-col gap-5 text-white printable-dashboard">
                                 <div className="flex justify-between items-center border-b border-white/10 pb-3">
@@ -7309,9 +7338,9 @@ export class DashboardComponent {
                                 {(() => {
                                   let list = [...transactions];
                                   if (reportType === 'gastos-categoria') {
-                                    list = list.filter(t => t.type === 'expense' || t.tipo === 'egreso');
+                                    list = list.filter(isFinancialExpense);
                                   } else if (reportType === 'ingresos') {
-                                    list = list.filter(t => t.type === 'income' || t.tipo === 'ingreso');
+                                    list = list.filter(isFinancialIncome);
                                   }
 
                                   if (list.length === 0) {
@@ -7322,25 +7351,30 @@ export class DashboardComponent {
                                     );
                                   }
 
-                                  return list.map((item, idx) => (
-                                    <div key={idx} className="p-3 text-xs text-slate-300 grid grid-cols-12 gap-3 hover:bg-white/5">
-                                      <span className="col-span-3 font-mono text-slate-400">{item.date || item.fecha}</span>
-                                      <span className="col-span-4 font-bold truncate">
-                                        {item.description || item.descripcion}
-                                        <span className="block text-[9px] text-slate-500 font-normal">{item.category || item.categoria}</span>
-                                      </span>
-                                      <span className="col-span-3 text-center">
-                                        <span className={`px-2 py-0.5 text-[8px] font-bold rounded border uppercase ${
-                                          item.type === 'income' || item.tipo === 'ingreso'
-                                            ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400'
-                                            : 'bg-rose-500/10 border-rose-500/25 text-rose-400'
-                                        }`}>
-                                          {item.type === 'income' || item.tipo === 'ingreso' ? 'Ingreso' : 'Egreso'}
+                                  return list.map((item, idx) => {
+                                    const isOpening = isOpeningMovement(item);
+                                    const isTransfer = isInternalTransfer(item);
+                                    const isIncome = isFinancialIncome(item);
+                                    const typeLabel = isOpening ? 'Apertura' : isTransfer ? 'Transferencia' : isIncome ? 'Ingreso' : 'Egreso';
+                                    const typeClass = isOpening ? 'bg-slate-500/10 border-slate-500/25 text-slate-300' :
+                                      isTransfer ? 'bg-sky-500/10 border-sky-500/25 text-sky-400' :
+                                      isIncome ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400' : 'bg-rose-500/10 border-rose-500/25 text-rose-400';
+                                    return (
+                                      <div key={idx} className="p-3 text-xs text-slate-300 grid grid-cols-12 gap-3 hover:bg-white/5">
+                                        <span className="col-span-3 font-mono text-slate-400">{item.date || item.fecha}</span>
+                                        <span className="col-span-4 font-bold truncate">
+                                          {item.description || item.descripcion}
+                                          <span className="block text-[9px] text-slate-500 font-normal">{item.category || item.categoria}</span>
                                         </span>
-                                      </span>
-                                      <span className="col-span-2 text-right font-mono font-bold text-white">${item.amount.toLocaleString('es-CO')}</span>
-                                    </div>
-                                  ));
+                                        <span className="col-span-3 text-center">
+                                          <span className={`px-2 py-0.5 text-[8px] font-bold rounded border uppercase ${typeClass}`}>
+                                            {typeLabel}
+                                          </span>
+                                        </span>
+                                        <span className="col-span-2 text-right font-mono font-bold text-white">${item.amount.toLocaleString('es-CO')}</span>
+                                      </div>
+                                    );
+                                  });
                                 })()}
                               </div>
                             </div>
@@ -7422,8 +7456,8 @@ export class DashboardComponent {
                         return d.getFullYear() === thisYear && d.getMonth() === thisMonth;
                       });
 
-                      const ingresosMes = txsThisMonth.filter(t => t.type === 'income').reduce((sum, t) => sum + t.amount, 0);
-                      const gastosMes = txsThisMonth.filter(t => t.type === 'expense').reduce((sum, t) => sum + t.amount, 0);
+                      const ingresosMes = txsThisMonth.filter(isFinancialIncome).reduce((sum, t) => sum + t.amount, 0);
+                      const gastosMes = txsThisMonth.filter(isFinancialExpense).reduce((sum, t) => sum + t.amount, 0);
                       const ahorroMes = ingresosMes - gastosMes;
 
                       // Transacciones mes anterior
@@ -7433,8 +7467,8 @@ export class DashboardComponent {
                         return d.getFullYear() === prevMonthYear && d.getMonth() === prevMonthIndex;
                       });
 
-                      const ingresosPrev = txsPrevMonth.filter(t => t.type === 'income').reduce((sum, t) => sum + t.amount, 0);
-                      const gastosPrev = txsPrevMonth.filter(t => t.type === 'expense').reduce((sum, t) => sum + t.amount, 0);
+                      const ingresosPrev = txsPrevMonth.filter(isFinancialIncome).reduce((sum, t) => sum + t.amount, 0);
+                      const gastosPrev = txsPrevMonth.filter(isFinancialExpense).reduce((sum, t) => sum + t.amount, 0);
 
                       // Variaciones
                       const pctGastosVar = gastosPrev > 0 ? Math.round(((gastosMes - gastosPrev) / gastosPrev) * 100) : 0;
@@ -7442,13 +7476,13 @@ export class DashboardComponent {
 
                       // Análisis por categorías mes actual vs anterior
                       const catExpensesThis: Record<string, number> = {};
-                      txsThisMonth.filter(t => t.type === 'expense').forEach(t => {
+                      txsThisMonth.filter(isFinancialExpense).forEach(t => {
                         const cat = t.category || (t as any).categoria || 'Otros';
                         catExpensesThis[cat] = (catExpensesThis[cat] || 0) + t.amount;
                       });
 
                       const catExpensesPrev: Record<string, number> = {};
-                      txsPrevMonth.filter(t => t.type === 'expense').forEach(t => {
+                      txsPrevMonth.filter(isFinancialExpense).forEach(t => {
                         const cat = t.category || (t as any).categoria || 'Otros';
                         catExpensesPrev[cat] = (catExpensesPrev[cat] || 0) + t.amount;
                       });
@@ -8345,6 +8379,8 @@ export class DashboardComponent {
                                   // Buscar nombre de cuenta
                                   const txAccId = (tx as any).accountId || (tx as any).cuentaId;
                                   const matchedAcc = accounts.find(a => a.id === txAccId);
+                                  const isOpening = isOpeningMovement(tx);
+                                  const isTransfer = isInternalTransfer(tx);
                                   return (
                                     <tr key={tx.id} className="border-b border-white/5 hover:bg-white/5 transition-all">
                                       <td className="py-3 font-mono text-[11px] text-slate-400">
@@ -8371,8 +8407,8 @@ export class DashboardComponent {
                                           );
                                         })()}
                                       </td>
-                                      <td className={`py-3 text-right font-bold text-[13px] ${tx.type === 'income' ? 'text-emerald-400' : 'text-red-400'}`}>
-                                        {tx.type === 'income' ? '+' : '-'}${tx.amount.toFixed(2)}
+                                      <td className={`py-3 text-right font-bold text-[13px] ${isOpening ? 'text-slate-300' : isTransfer ? 'text-sky-400' : tx.type === 'income' ? 'text-emerald-400' : 'text-red-400'}`}>
+                                        {isOpening ? 'Apertura · ' : isTransfer ? 'Transferencia · ' : tx.type === 'income' ? '+' : '-'}${tx.amount.toFixed(2)}
                                       </td>
                                       <td className="py-3 text-center">
                                         <button 
@@ -8438,13 +8474,13 @@ export class DashboardComponent {
                             const monthIn = accTxs.filter(t => {
                               if (!t.date) return false;
                               const d = new Date(t.date);
-                              return t.type === 'income' && d.getFullYear() === thisYear && d.getMonth() === thisMonth;
+                              return isAccountIncome(t) && d.getFullYear() === thisYear && d.getMonth() === thisMonth;
                             }).reduce((sum, t) => sum + t.amount, 0);
 
                             const monthOut = accTxs.filter(t => {
                               if (!t.date) return false;
                               const d = new Date(t.date);
-                              return t.type === 'expense' && d.getFullYear() === thisYear && d.getMonth() === thisMonth;
+                              return isAccountExpense(t) && d.getFullYear() === thisYear && d.getMonth() === thisMonth;
                             }).reduce((sum, t) => sum + t.amount, 0);
 
                             const lastTx = accTxs.length > 0 ? accTxs[0] : null;
@@ -8502,8 +8538,8 @@ export class DashboardComponent {
                                          {lastTx.description || lastTx.category}
                                        </span>
                                      </div>
-                                     <span className={`font-mono font-bold shrink-0 ${lastTx.type === 'income' ? 'text-emerald-400' : 'text-red-400'}`}>
-                                       {lastTx.type === 'income' ? '+' : '-'}${lastTx.amount.toLocaleString('es-ES', { maximumFractionDigits: 0 })}
+                                     <span className={`font-mono font-bold shrink-0 ${isOpeningMovement(lastTx) ? 'text-slate-300' : isInternalTransfer(lastTx) ? 'text-sky-400' : lastTx.type === 'income' ? 'text-emerald-400' : 'text-red-400'}`}>
+                                       {isOpeningMovement(lastTx) ? 'Apertura · ' : isInternalTransfer(lastTx) ? 'Transferencia · ' : lastTx.type === 'income' ? '+' : '-'}${lastTx.amount.toLocaleString('es-ES', { maximumFractionDigits: 0 })}
                                      </span>
                                    </div>
                                  ) : (
@@ -8632,11 +8668,12 @@ export class DashboardComponent {
                         date180Ago.setDate(now.getDate() - 180);
 
                         const txs30Days = validAccTransactions.filter(t => t.date && new Date(t.date) >= date30Ago);
-                        const net30Days = txs30Days.reduce((sum, t) => sum + (t.type === 'income' ? t.amount : -t.amount), 0);
+                        const accountType = selectedAcc.tipo === 'deuda' ? 'deuda' : 'credito';
+                        const net30Days = txs30Days.reduce((sum, t) => sum + accountBalanceDelta(t, accountType), 0);
                         const saldo30Ago = selectedAcc.saldo - net30Days;
 
                         const txs180Days = validAccTransactions.filter(t => t.date && new Date(t.date) >= date180Ago);
-                        const net180Days = txs180Days.reduce((sum, t) => sum + (t.type === 'income' ? t.amount : -t.amount), 0);
+                        const net180Days = txs180Days.reduce((sum, t) => sum + accountBalanceDelta(t, accountType), 0);
                         const saldo180Ago = selectedAcc.saldo - net180Days;
 
                         // 2. Proyección de Saldo (15 de agosto)
@@ -8654,7 +8691,7 @@ export class DashboardComponent {
                           const monthShort = d.toLocaleDateString('es-ES', { month: 'short' });
                           
                           const txsAfter = validAccTransactions.filter(t => t.date && new Date(t.date) > d);
-                          const netAfter = txsAfter.reduce((sum, t) => sum + (t.type === 'income' ? t.amount : -t.amount), 0);
+                          const netAfter = txsAfter.reduce((sum, t) => sum + accountBalanceDelta(t, accountType), 0);
                           const dayBalance = selectedAcc.saldo - netAfter;
 
                           return {
@@ -9057,8 +9094,8 @@ export class DashboardComponent {
                                             {currentBadge.label}
                                           </button>
 
-                                          <span className={`font-mono font-bold ${tx.type === 'income' ? 'text-emerald-400' : 'text-red-400'} ${st === 'anulado' ? 'line-through opacity-50' : ''}`}>
-                                            {tx.type === 'income' ? '+' : '-'}${tx.amount.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                          <span className={`font-mono font-bold ${isOpeningMovement(tx) ? 'text-slate-300' : isInternalTransfer(tx) ? 'text-sky-400' : tx.type === 'income' ? 'text-emerald-400' : 'text-red-400'} ${st === 'anulado' ? 'line-through opacity-50' : ''}`}>
+                                            {isOpeningMovement(tx) ? 'Apertura · ' : isInternalTransfer(tx) ? 'Transferencia · ' : tx.type === 'income' ? '+' : '-'}${tx.amount.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                           </span>
 
                                           <button 
@@ -9521,8 +9558,8 @@ export class DashboardComponent {
                         return true;
                       });
 
-                      const inc = matched.filter(t => t.type === 'income' || t.tipo === 'ingreso').reduce((s, t) => s + t.amount, 0);
-                      const exp = matched.filter(t => t.type === 'expense' || t.tipo === 'egreso').reduce((s, t) => s + t.amount, 0);
+                      const inc = matched.filter(isFinancialIncome).reduce((s, t) => s + t.amount, 0);
+                      const exp = matched.filter(isFinancialExpense).reduce((s, t) => s + t.amount, 0);
                       const neto = inc - exp;
 
                       return (
@@ -9603,9 +9640,7 @@ export class DashboardComponent {
                                         }
 
                                         const itemsArray = txList as any[];
-                                        const daySum = itemsArray.reduce((sum, item) => {
-                                          return item.type === 'income' || item.tipo === 'ingreso' ? sum + item.amount : sum - item.amount;
-                                        }, 0);
+                                        const daySum = sumFinancialIncome(itemsArray) - sumFinancialExpense(itemsArray);
 
                                         return (
                                           <div key={dateKey} className="flex flex-col gap-3 relative pl-8">
@@ -9623,6 +9658,8 @@ export class DashboardComponent {
                                             <div className="flex flex-col gap-2">
                                               {itemsArray.map((tx: any) => {
                                                 const catInfo = getCategoryDetails(tx.category || tx.categoria || '');
+                                                const isOpening = isOpeningMovement(tx);
+                                                const isTransfer = isInternalTransfer(tx);
                                                 const isIncome = tx.type === 'income' || tx.tipo === 'ingreso';
                                                 const accObj = accounts.find(a => a.id === (tx.accountId || tx.cuentaId));
                                                 const reconStatus = tx.reconciliationStatus || tx.estadoConciliacion || 'conciliado';
@@ -9709,8 +9746,8 @@ export class DashboardComponent {
                                                         </button>
                                                       )}
 
-                                                      <span className={`text-sm font-black font-mono ${isIncome ? 'text-emerald-400' : 'text-rose-400'}`}>
-                                                        {isIncome ? '+' : '-'}${Number(tx.amount || 0).toLocaleString('es-CO')}
+                                                      <span className={`text-sm font-black font-mono ${isOpening ? 'text-slate-300' : isTransfer ? 'text-sky-400' : isIncome ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                                        {isOpening ? 'Apertura · ' : isTransfer ? 'Transferencia · ' : isIncome ? '+' : '-'}${Number(tx.amount || 0).toLocaleString('es-CO')}
                                                       </span>
 
                                                       <div className="flex items-center gap-1">
@@ -9778,6 +9815,8 @@ export class DashboardComponent {
                                     ) : (
                                       matched.map((tx: any) => {
                                         const catInfo = getCategoryDetails(tx.category || tx.categoria || '');
+                                        const isOpening = isOpeningMovement(tx);
+                                        const isTransfer = isInternalTransfer(tx);
                                         const isIncome = tx.type === 'income' || tx.tipo === 'ingreso';
                                         const accObj = accounts.find(a => a.id === (tx.accountId || tx.cuentaId));
                                         const reconStatus = tx.reconciliationStatus || tx.estadoConciliacion || 'conciliado';
@@ -9829,8 +9868,8 @@ export class DashboardComponent {
                                                 {reconStatus === 'conciliado' ? '✔️ Conciliado' : reconStatus === 'pendiente' ? '🟡 Pendiente' : '🚫 Anulado'}
                                               </button>
                                             </td>
-                                            <td className={`py-3 px-4 text-right font-mono font-bold whitespace-nowrap ${isIncome ? 'text-emerald-400' : 'text-rose-400'}`}>
-                                              {isIncome ? '+' : '-'}${Number(tx.amount || 0).toLocaleString('es-CO')}
+                                            <td className={`py-3 px-4 text-right font-mono font-bold whitespace-nowrap ${isOpening ? 'text-slate-300' : isTransfer ? 'text-sky-400' : isIncome ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                              {isOpening ? 'Apertura · ' : isTransfer ? 'Transferencia · ' : isIncome ? '+' : '-'}${Number(tx.amount || 0).toLocaleString('es-CO')}
                                             </td>
                                             <td className="py-3 px-4 text-right whitespace-nowrap">
                                               <div className="inline-flex items-center gap-1">
@@ -9888,7 +9927,8 @@ export class DashboardComponent {
                                   items: []
                                 };
                               }
-                              const signed = (tx.type === 'income' || tx.tipo === 'ingreso') ? tx.amount : -tx.amount;
+                              const account = accounts.find(a => a.id === (tx.accountId || tx.cuentaId));
+                              const signed = accountBalanceDelta(tx, account?.tipo === 'deuda' ? 'deuda' : 'credito');
                               acc[locKey].total += signed;
                               acc[locKey].count += 1;
                               acc[locKey].items.push(tx);
@@ -10328,14 +10368,14 @@ export class DashboardComponent {
                   const now = new Date();
                   const totalIncomeMonth = transactions
                     .filter(t => {
-                      if (t.type !== 'income' && (t as any).tipo !== 'ingreso') return false;
+                      if (!isFinancialIncome(t)) return false;
                       const d = new Date(t.date || (t as any).fecha || '');
                       return !isNaN(d.getTime()) && d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
                     })
                     .reduce((sum, t) => sum + (t.amount || 0), 0);
                   const baseIncome = totalIncomeMonth > 0
                     ? totalIncomeMonth
-                    : transactions.filter(t => t.type === 'income' || (t as any).tipo === 'ingreso').reduce((sum, t) => sum + (t.amount || 0), 0);
+                    : transactions.filter(isFinancialIncome).reduce((sum, t) => sum + (t.amount || 0), 0);
 
                   return (
                     <motion.div
@@ -10940,9 +10980,11 @@ export class DashboardComponent {
                       ) : (
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                           {dbDebts.map((debt) => {
-                            const orig = Number(debt.originalDebt || debt.balance || 0);
                             const bal = Number(debt.balance || 0);
-                            const paid = Math.max(0, orig - bal);
+                            const linkedAccount = accounts.find(account => account.debtId === debt.id);
+                            const isCard = debt.type === 'card' || linkedAccount?.isCreditCard === true;
+                            const orig = isCard ? Number(linkedAccount?.creditLimit || 0) : Number(debt.originalDebt || debt.balance || 0);
+                            const paid = isCard ? bal : Math.max(0, orig - bal);
                             const pctPaid = orig > 0 ? Math.min(100, Math.round((paid / orig) * 100)) : 0;
                             const daysLeft = debt.dueDate ? calculateDaysLeft(debt.dueDate) : null;
 
@@ -10961,7 +11003,7 @@ export class DashboardComponent {
                                       onClick={() => {
                                         setEditingDebtId(debt.id);
                                         setEditingDebtBalance(formatNumberMask(bal));
-                                        setEditingDebtOriginal(formatNumberMask(orig));
+                                        setEditingDebtOriginal(formatNumberMask(debt.type === 'card' ? linkedAccount?.creditLimit : orig));
                                         setEditingDebtMinPayment(formatNumberMask(debt.minPayment || 0));
                                         setEditingDebtDueDate(debt.dueDate || '');
                                         setEditingDebtStartDate(debt.fechaInicio || '');
@@ -10985,7 +11027,7 @@ export class DashboardComponent {
 
                                 <div className="flex justify-between items-baseline text-xs font-mono">
                                   <span className="text-rose-400 font-bold text-base">${bal.toLocaleString('es-CO')}</span>
-                                  <span className="text-slate-400">Original: ${orig.toLocaleString('es-CO')} ({pctPaid}% pagado)</span>
+                                  <span className="text-slate-400">{isCard ? `Cupo total: ${orig ? '$' + orig.toLocaleString('es-CO') : 'Sin configurar'} (${pctPaid}% utilizado)` : `Original: $${orig.toLocaleString('es-CO')} (${pctPaid}% pagado)`}</span>
                                 </div>
 
                                 <div className="w-full h-2.5 bg-slate-900 rounded-full overflow-hidden border border-white/5">
@@ -11019,6 +11061,13 @@ export class DashboardComponent {
                                         value={editingDebtBalance}
                                         onChange={(e) => setEditingDebtBalance(formatNumberMask(e.target.value))}
                                         placeholder="Saldo actual"
+                                        className="bg-slate-900 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                                      />
+                                      <input
+                                        type="text"
+                                        value={editingDebtOriginal}
+                                        onChange={(e) => setEditingDebtOriginal(formatNumberMask(e.target.value))}
+                                        placeholder={debt.type === 'card' ? 'Cupo total' : 'Monto original'}
                                         className="bg-slate-900 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white"
                                       />
                                       <input
@@ -12329,9 +12378,10 @@ export class DashboardComponent {
               </select>
               <input
                 type="text"
+                required={newDebtType === 'card'}
                 value={newDebtOriginal}
                 onChange={(e) => setNewDebtOriginal(formatNumberMask(e.target.value))}
-                placeholder="Monto original"
+                placeholder={newDebtType === 'card' ? 'Cupo total de la tarjeta' : 'Monto original del préstamo'}
                 className="w-full bg-slate-950/60 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
               />
               <input

@@ -80,7 +80,8 @@ export async function prepareAccountWrites(account: LinkedAccount, impact: Accou
 export async function recordAccountMovement(db: Firestore, uid: string, rawKey: CryptoKey | null, data: MovementRecord): Promise<string> {
   const key = requireEncryptionKey(rawKey);
   validateId(uid, 'Usuario');
-  if (data.transferId != null || data.paymentId != null || data.isOpening) throw new Error('Usa el servicio de transferencias.');
+  if (data.isOpening === true || data.movementKind === 'opening' || data.type === 'opening' || data.tipo === 'apertura') throw new Error('Las aperturas se registran al crear la cuenta.');
+  if (data.transferId != null || data.paymentId != null) throw new Error('Usa el servicio de operaciones vinculadas.');
   const parsed = readMovement(data);
   if (parsed.status === 'anulado') throw new Error('No se puede registrar un movimiento anulado.');
   const movementRef = doc(collection(db, 'usuarios', uid, 'movimientos'));
@@ -111,7 +112,8 @@ export async function mutateMovement(db: Firestore, uid: string, rawKey: CryptoK
       throw new Error('Movimiento no encontrado.');
     }
     const data = await decryptDoc(snap.data(), key);
-    if (data.isOpening === true || [data.descripcion, data.description].some(v => typeof v === 'string' && /^Saldo (inicial|pendiente inicial)/i.test(v))) throw new Error('La apertura de una cuenta no se puede anular ni eliminar desde movimientos.');
+    if (data.isOpening === true || data.movementKind === 'opening' || data.type === 'opening' || data.tipo === 'apertura' ||
+        [data.descripcion, data.description].some(v => typeof v === 'string' && /^Saldo (inicial|pendiente inicial)/i.test(v))) throw new Error('La apertura de una cuenta no se puede anular ni eliminar desde movimientos.');
     const parsed = readMovement(data);
     const entries = [{ ref, data, parsed }];
     let transferId: string | null = null;

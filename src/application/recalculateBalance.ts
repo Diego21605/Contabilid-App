@@ -1,11 +1,23 @@
 import { collection, doc, getDocFromServer, getDocsFromServer, query, where, runTransaction, writeBatch, type Firestore, type DocumentData } from 'firebase/firestore';
 import { decryptDoc, encryptDoc, requireEncryptionKey } from '../security';
-import { moneyCents, readMovement, signedImpact, validateId } from '../domain/movementLifecycle';
+import { moneyCents, readMovement, readStatus, signedImpact, validateId } from '../domain/movementLifecycle';
 import { isCreditCardAccount } from '../utils/financialDomain';
+import { isOpeningMovement } from '../domain/financialActivity';
 
 type Opening = { balance: number; original: number | null };
 const signature = (data: DocumentData) => JSON.stringify(Object.keys(data).sort().map(key => [key, data[key]]));
 const openingDescription = (data: DocumentData) => [data.descripcion, data.description].some(v => typeof v === 'string' && /^Saldo (inicial|pendiente inicial)/i.test(v));
+
+function readOpeningMovement(data: DocumentData) {
+  const type = data.tipo ?? data.type;
+  if (type !== 'apertura' && type !== 'opening') return readMovement(data);
+  if ((data.tipo != null && data.tipo !== 'apertura') || (data.type != null && data.type !== 'opening')) throw new Error('Tipos de apertura inconsistentes.');
+  const accountId = validateId(data.accountId ?? data.cuentaId, 'Cuenta asociada');
+  if (data.accountId != null && data.cuentaId != null && data.accountId !== data.cuentaId) throw new Error('Cuentas asociadas inconsistentes.');
+  const amount = moneyCents(data.monto ?? data.amount, 'Apertura');
+  if (amount <= 0 || (data.monto != null && data.amount != null && moneyCents(data.amount, 'Apertura') !== amount)) throw new Error('Monto de apertura inconsistente.');
+  return { accountId, amount, type: 'opening' as const, status: readStatus(data) };
+}
 
 export async function createAccountWithOpening(db: Firestore, uid: string, rawKey: CryptoKey | null,
   data: DocumentData, linkedDebt: DocumentData | null, openingMovement: DocumentData | null) {
@@ -15,6 +27,10 @@ export async function createAccountWithOpening(db: Firestore, uid: string, rawKe
   if (data.tipo !== 'credito' && data.tipo !== 'deuda') throw new Error('Tipo de cuenta inválido.');
   if (data.tipo === 'deuda' && (!linkedDebt || balance < 0)) throw new Error('Deuda inicial inválida.');
   if (data.tipo === 'credito' && linkedDebt) throw new Error('Cuenta de activo con deuda vinculada.');
+  if (data.tipo === 'deuda' && isCreditCardAccount(data)) {
+    const limit = moneyCents(data.creditLimit, 'Cupo');
+    if (limit <= 0 || balance > limit) throw new Error('La deuda inicial no puede superar el cupo de la tarjeta.');
+  }
   const original = loan ? moneyCents(data.originalDebtAmount ?? data.originalDebt ?? linkedDebt?.originalDebt, 'Capital inicial') : null;
   if (original !== null && original < balance) throw new Error('Capital inicial inconsistente.');
   if ((balance !== 0) !== Boolean(openingMovement)) throw new Error('Movimiento de apertura inconsistente.');
@@ -28,9 +44,50 @@ export async function createAccountWithOpening(db: Firestore, uid: string, rawKe
   const batch = writeBatch(db);
   batch.set(ref, accountData);
   if (debtRef && linkedDebt) batch.set(debtRef, await encryptDoc({ ...linkedDebt, ...loanFields, accountId: ref.id, balance: balance / 100 }, key));
-  if (movementRef && openingMovement) batch.set(movementRef, await encryptDoc({ ...openingMovement, accountId: ref.id, cuentaId: ref.id, isOpening: true, reconciliationStatus: 'conciliado', estadoConciliacion: 'conciliado' }, key));
+  if (movementRef && openingMovement) batch.set(movementRef, await encryptDoc({ ...openingMovement,
+    tipo: 'apertura', type: 'opening', movementKind: 'opening', accountId: ref.id, cuentaId: ref.id,
+    openingBalance: balance / 100, isOpening: true, reconciliationStatus: 'conciliado', estadoConciliacion: 'conciliado' }, key));
   await batch.commit();
   return ref.id;
+}
+
+// Only migrate openings whose account stores the exact movement ID and opening
+// balance. Unmarked historical movements are left for explicit reconciliation.
+export async function migrateTrackedOpeningMovements(db: Firestore, uid: string, rawKey: CryptoKey | null) {
+  const key = requireEncryptionKey(rawKey);
+  const accounts = await getDocsFromServer(collection(db, 'usuarios', uid, 'cuentas'));
+  let migrated = 0;
+  for (const accountSnap of accounts.docs) {
+    const account = await decryptDoc(accountSnap.data(), key);
+    const movementId = account.openingMovementId;
+    const opening = account.ledgerOpening as Opening | undefined;
+    if (typeof movementId !== 'string' || !opening || !Number.isSafeInteger(opening.balance) || opening.balance === 0) continue;
+    const movementRef = doc(db, 'usuarios', uid, 'movimientos', validateId(movementId, 'Apertura'));
+    const movementSnap = await getDocFromServer(movementRef);
+    if (!movementSnap.exists()) continue;
+    const movement = await decryptDoc(movementSnap.data(), key);
+    if (!movement.isOpening && !openingDescription(movement)) continue;
+    const parsed = readOpeningMovement(movement);
+    const expectedType = account.tipo === 'deuda' || opening.balance < 0 ? 'expense' : 'income';
+    if (parsed.accountId !== accountSnap.id || parsed.amount !== Math.abs(opening.balance) || parsed.status === 'anulado' ||
+        (parsed.type !== 'opening' && parsed.type !== expectedType)) throw new Error('No se pudo verificar una apertura existente; requiere conciliación manual.');
+    if (movement.tipo === 'apertura' && movement.type === 'opening' && movement.movementKind === 'opening') continue;
+    const changed = await runTransaction(db, async tx => {
+      const currentSnap = await tx.get(movementRef);
+      if (!currentSnap.exists()) throw new Error('La apertura cambió durante la migración; vuelve a intentarlo.');
+      const current = await decryptDoc(currentSnap.data(), key);
+      const verified = readOpeningMovement(current);
+      if ((!current.isOpening && !openingDescription(current)) || verified.accountId !== accountSnap.id ||
+          verified.amount !== Math.abs(opening.balance) || verified.status === 'anulado' ||
+          (verified.type !== 'opening' && verified.type !== expectedType)) throw new Error('La apertura cambió durante la migración; requiere conciliación manual.');
+      if (current.tipo === 'apertura' && current.type === 'opening' && current.movementKind === 'opening') return false;
+      if (signature(currentSnap.data()!) !== signature(movementSnap.data()!)) throw new Error('La apertura cambió durante la migración; vuelve a intentarlo.');
+      tx.set(movementRef, await encryptDoc({ ...current, tipo: 'apertura', type: 'opening', movementKind: 'opening', openingBalance: opening.balance / 100, isOpening: true }, key));
+      return true;
+    });
+    if (changed) migrated++;
+  }
+  return migrated;
 }
 
 export function reconstructBalance(account: DocumentData, movements: { id: string; data: DocumentData }[]) {
@@ -39,7 +96,7 @@ export function reconstructBalance(account: DocumentData, movements: { id: strin
   const loan = type === 'deuda' && !isCreditCardAccount(account);
   const tracked = account.ledgerOpening != null;
   if (account.ledgerInvalidated) throw new Error('La cuenta tiene ajustes manuales; requiere conciliación.');
-  const openings = movements.filter(m => m.data.isOpening === true || (!tracked && openingDescription(m.data)));
+  const openings = movements.filter(m => isOpeningMovement(m.data) || (!tracked && openingDescription(m.data)));
   let opening: Opening;
   if (tracked) {
     opening = account.ledgerOpening;
@@ -50,14 +107,15 @@ export function reconstructBalance(account: DocumentData, movements: { id: strin
   } else {
     // Historical text can help preview but does not prove complete history.
     if (type === 'deuda' || openings.length !== 1) throw new Error('No hay apertura verificable; requiere conciliación manual.');
-    const parsed = readMovement(openings[0].data);
-    if (parsed.type !== 'income' || parsed.status === 'anulado') throw new Error('Apertura histórica inconsistente.');
+    const parsed = readOpeningMovement(openings[0].data);
+    if ((parsed.type !== 'income' && parsed.type !== 'opening') || parsed.status === 'anulado') throw new Error('Apertura histórica inconsistente.');
     opening = { balance: parsed.amount, original: null };
   }
   for (const item of openings) {
-    const parsed = readMovement(item.data);
+    const parsed = readOpeningMovement(item.data);
+    const legacyType = type === 'deuda' || opening.balance < 0 ? 'expense' : 'income';
     if (parsed.status === 'anulado' || parsed.amount !== Math.abs(opening.balance) ||
-        parsed.type !== (type === 'deuda' || opening.balance < 0 ? 'expense' : 'income')) throw new Error('Movimiento de apertura inconsistente.');
+        (parsed.type !== 'opening' && parsed.type !== legacyType)) throw new Error('Movimiento de apertura inconsistente.');
   }
   const ordinary = movements.filter(m => !openings.includes(m));
   if (tracked && account.ledgerMovementCount !== ordinary.length) throw new Error('El historial no coincide con el conteo registrado.');
@@ -96,7 +154,8 @@ async function fetchPreview(db: Firestore, uid: string, id: string, key: CryptoK
   if (docs.length > 400) throw new Error('Historial demasiado extenso para una conciliación interactiva segura.');
   const movements = await Promise.all(docs.map(async d => {
     const data = await decryptDoc(d.data(), key);
-    if (readMovement(data).accountId !== id) throw new Error('Vinculación del movimiento inconsistente.');
+    const parsed = isOpeningMovement(data) ? readOpeningMovement(data) : readMovement(data);
+    if (parsed.accountId !== id) throw new Error('Vinculación del movimiento inconsistente.');
     return { id: d.id, data };
   }));
   const result = reconstructBalance(account, movements);

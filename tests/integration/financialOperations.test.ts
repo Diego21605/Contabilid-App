@@ -6,7 +6,7 @@ import { getFirestore, connectFirestoreEmulator, doc, setDoc, getDoc, getDocs, c
 import { deriveKeyFromGoogleUid, encryptDoc, decryptDoc } from '../../src/security';
 import { recordAccountMovement, mutateMovement } from '../../src/application/movementLifecycle';
 import { executeAutomaticDebit, payDebt, updateLinkedDebt } from '../../src/application/financialOperations';
-import { createAccountWithOpening, previewBalance, applyBalancePreview } from '../../src/application/recalculateBalance';
+import { createAccountWithOpening, migrateTrackedOpeningMovements, previewBalance, applyBalancePreview } from '../../src/application/recalculateBalance';
 
 const host = process.env.FIRESTORE_EMULATOR_HOST;
 const authHost = process.env.FIREBASE_AUTH_EMULATOR_HOST;
@@ -65,6 +65,53 @@ test('reconstruct encrypted opening, active movements and annulments; confirmed 
     const openingId = account.openingMovementId;
     await assert.rejects(mutateMovement(f.db, f.uid, f.key, openingId, remove), /apertura/);
     assert.equal((await f.read('cuentas', f.sourceId)).saldo, 1100000);
+  } finally { await f.close(); }
+});
+
+test('tracked legacy openings migrate to a distinct type and remain in the account ledger', async () => {
+  const f = await fixture();
+  try {
+    const account = await f.read('cuentas', f.sourceId);
+    const openingId = account.openingMovementId;
+    const existing = await f.read('movimientos', openingId);
+    const legacy = { ...existing, tipo: 'ingreso', type: 'income' };
+    delete legacy.movementKind;
+    delete legacy.openingBalance;
+    await f.put('movimientos', openingId, legacy);
+
+    assert.equal(await migrateTrackedOpeningMovements(f.db, f.uid, f.key), 1);
+    assert.equal(await migrateTrackedOpeningMovements(f.db, f.uid, f.key), 0);
+    const migrated = await f.read('movimientos', openingId);
+    assert.equal(migrated.tipo, 'apertura');
+    assert.equal(migrated.type, 'opening');
+    assert.equal(migrated.openingBalance, 1000000);
+    assert.equal((await previewBalance(f.db, f.uid, f.key, f.sourceId)).balance, 1000000);
+  } finally { await f.close(); }
+});
+
+test('credit limit validation is enforced for account movements, debt edits, and card creation', async () => {
+  const f = await fixture();
+  try {
+    const cardId = await createAccountWithOpening(f.db, f.uid, f.key, {
+      tipo: 'deuda', subtipo: 'tarjeta_credito', isCreditCard: true, creditLimit: 5000000, saldo: 4500000
+    }, { balance: 4500000, originalDebt: 5000000, originalDebtAmount: 5000000, interestPaidYear: 0 },
+    movement('', 4500000, 'expense'));
+    const card = await f.read('cuentas', cardId);
+    const cardDebtId = card.debtId;
+    const cardDebt = await f.read('deudas', cardDebtId);
+    const movementCount = (await f.list('movimientos')).size;
+
+    await assert.rejects(recordAccountMovement(f.db, f.uid, f.key, movement(cardId, 800000, 'expense')), /saldo inválido|cupo/i);
+    await assert.rejects(updateLinkedDebt(f.db, f.uid, f.key, cardDebtId, {
+      balance: 5100000, originalDebt: 5000000, minPayment: 100000, dueDate: '2026-12-30', interestRate: 20
+    }), /deuda inválidos|cupo disponible/i);
+    await assert.rejects(createAccountWithOpening(f.db, f.uid, f.key, {
+      tipo: 'deuda', subtipo: 'tarjeta_credito', isCreditCard: true, creditLimit: 5000000, saldo: 5200000
+    }, { balance: 5200000 }, movement('', 5200000, 'expense')), /cupo/i);
+
+    assert.equal((await f.read('cuentas', cardId)).saldo, 4500000);
+    assert.equal((await f.read('deudas', cardDebtId)).balance, cardDebt.balance);
+    assert.equal((await f.list('movimientos')).size, movementCount);
   } finally { await f.close(); }
 });
 

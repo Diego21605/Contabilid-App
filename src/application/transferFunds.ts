@@ -78,7 +78,7 @@ export async function transferFunds(db: Firestore, uid: string, key: CryptoKey |
       const accountPatch = outgoing ? plan.source : plan.target;
       const accountImpact = signedImpact(moneyCents(request.amount, 'Monto'), outgoing ? 'expense' : 'income', account.tipo, accountPatch.originalDebtAmount !== undefined);
       const description = request.description + (outgoing ? ' (Enviado a ' : ' (Recibido de ') + (other.nombre ?? 'Cuenta') + ')';
-      return { ...request.metadata, transferId: operationId, accountImpact, accountId, cuentaId: accountId,
+      return { ...request.metadata, transferId: operationId, movementKind: 'transfer', accountImpact, accountId, cuentaId: accountId,
         monto: request.amount, amount: request.amount, tipo: outgoing ? 'egreso' : 'ingreso', type: outgoing ? 'expense' : 'income',
         categoria: 'Transferencia', category: 'Transferencia', descripcion: description, description,
         fecha: request.date, date: request.dateISO, fechaCreacion: createdAt };
