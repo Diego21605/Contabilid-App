@@ -5,7 +5,8 @@ import { getAuth, connectAuthEmulator, signInAnonymously } from 'firebase/auth';
 import { getFirestore, connectFirestoreEmulator, doc, setDoc, getDoc, getDocs, collection, terminate, deleteDoc } from 'firebase/firestore';
 import { deriveKeyFromGoogleUid, encryptDoc, decryptDoc, secureUpdateDoc } from '../../src/security';
 import { recordAccountMovement, mutateMovement } from '../../src/application/movementLifecycle';
-import { executeAutomaticDebit, payDebt, updateLinkedDebt } from '../../src/application/financialOperations';
+import { contributeToSavingsGoal, executeAutomaticDebit, payDebt, updateLinkedDebt } from '../../src/application/financialOperations';
+import { isFinancialExpense, isInternalTransfer } from '../../src/domain/financialActivity';
 import { createAccountWithOpening, migrateTrackedOpeningMovements, previewBalance, applyBalancePreview } from '../../src/application/recalculateBalance';
 
 const host = process.env.FIRESTORE_EMULATOR_HOST;
@@ -260,5 +261,66 @@ test('failed decryption during secure update preserves the existing encrypted do
     assert.equal(stored.isEncrypted, true);
     assert.equal(stored.saldo, undefined);
     assert.deepEqual(await decryptDoc(stored, f.key), original);
+  } finally { await f.close(); }
+});
+
+
+test('savings goal contributions move funds internally and are idempotent', async () => {
+  const f = await fixture();
+  try {
+    await f.put('metas', 'goal-one', { name: 'Viaje', targetAmount: 2000000, currentSaved: 0, history: [] });
+    const request = { goalId: 'goal-one', sourceId: f.sourceId, amount: 500000, operationId: 'goal-op-1', date: '2026-12-16T12:00:00.000Z' };
+    assert.deepEqual(await contributeToSavingsGoal(f.db, f.uid, f.key, request), { changed: true });
+    assert.deepEqual(await contributeToSavingsGoal(f.db, f.uid, f.key, request), { changed: false });
+    assert.equal((await f.read('cuentas', f.sourceId)).saldo, 500000);
+    const goal = await f.read('metas', 'goal-one');
+    assert.equal(goal.currentSaved, 500000);
+    assert.equal(goal.history.length, 1);
+    const movementRecord = await f.read('movimientos', 'goal-goal-op-1');
+    assert.equal(movementRecord.movementKind, 'transfer');
+    assert.equal(isInternalTransfer(movementRecord), true);
+    assert.equal(isFinancialExpense(movementRecord), false);
+  } finally { await f.close(); }
+});
+
+test('savings goal contribution rejects insufficient funds without partial writes', async () => {
+  const f = await fixture();
+  try {
+    await f.put('metas', 'goal-two', { name: 'Computador', targetAmount: 2000000, currentSaved: 0, history: [] });
+    await assert.rejects(contributeToSavingsGoal(f.db, f.uid, f.key, {
+      goalId: 'goal-two', sourceId: f.sourceId, amount: 1500000, operationId: 'goal-op-2', date: '2026-12-16T12:00:00.000Z'
+    }), /Saldo insuficiente/);
+    assert.equal((await f.read('cuentas', f.sourceId)).saldo, 1000000);
+    assert.equal((await f.read('metas', 'goal-two')).currentSaved, 0);
+    assert.equal((await f.list('aportes_metas')).size, 0);
+    assert.equal((await f.list('movimientos')).size, 2);
+  } finally { await f.close(); }
+});
+
+test('annulling, reactivating and deleting a savings contribution reverse both balances', async () => {
+  const f = await fixture();
+  try {
+    await f.put('metas', 'goal-three', { name: 'Viaje', targetAmount: 2000000, currentSaved: 0, history: [] });
+    const id = 'goal-op-3';
+    await contributeToSavingsGoal(f.db, f.uid, f.key, {
+      goalId: 'goal-three', sourceId: f.sourceId, amount: 500000, operationId: id, date: '2026-12-16T12:00:00.000Z'
+    });
+    await mutateMovement(f.db, f.uid, f.key, 'goal-' + id, annul);
+    assert.equal((await f.read('cuentas', f.sourceId)).saldo, 1000000);
+    assert.equal((await f.read('metas', 'goal-three')).currentSaved, 0);
+    assert.equal((await f.read('aportes_metas', id)).status, 'anulado');
+
+    await mutateMovement(f.db, f.uid, f.key, 'goal-' + id, reactivate);
+    assert.equal((await f.read('cuentas', f.sourceId)).saldo, 500000);
+    assert.equal((await f.read('metas', 'goal-three')).currentSaved, 500000);
+    assert.equal((await f.read('aportes_metas', id)).status, 'pendiente');
+
+    await mutateMovement(f.db, f.uid, f.key, 'goal-' + id, remove);
+    assert.equal((await f.read('cuentas', f.sourceId)).saldo, 1000000);
+    const goal = await f.read('metas', 'goal-three');
+    assert.equal(goal.currentSaved, 0);
+    assert.equal(goal.history[0].reconciliationStatus, 'eliminado');
+    assert.equal((await f.read('aportes_metas', id)).status, 'eliminado');
+    assert.equal((await getDoc(f.ref('movimientos', 'goal-' + id))).exists(), false);
   } finally { await f.close(); }
 });
