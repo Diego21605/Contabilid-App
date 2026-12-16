@@ -3829,6 +3829,7 @@ export default function App() {
 
     setTransferLoading(true);
     let transferOperationId: string | null = null;
+    let transferCommitted = false;
     try {
       const sourceAccount = accounts.find(a => a.id === selectedAccountId);
       const targetAccount = accounts.find(a => a.id === transferTargetAccountId);
@@ -3855,16 +3856,17 @@ export default function App() {
         ...request,
         operationId: transferOperationId
       });
-      clearPendingTransferOperationId(currentUser.uid, 'account');
-      transferOperationId = null;
+      transferCommitted = true;
 
       // Limpiar campos
       setTransferAmount('');
       setTransferTargetAccountId('');
       setTransferDescription('');
       toast.success('Transferencia realizada con éxito.');
+      if (transferCommitted) clearPendingTransferOperationId(currentUser.uid, 'account');
+      transferOperationId = null;
     } catch (err) {
-      if (transferOperationId && !isAmbiguousTransferError(err)) {
+      if (transferOperationId && (transferCommitted || !isAmbiguousTransferError(err))) {
         clearPendingTransferOperationId(currentUser.uid, 'account');
       }
       console.error("Error running account transfer:", err);
@@ -4045,6 +4047,7 @@ export default function App() {
 
     setNewTxLoading(true);
     let transferOperationId: string | null = null;
+    let transferCommitted = false;
     try {
       const todayISO = new Date(newTxDate).toISOString();
       const desc = newTxNotes.trim();
@@ -4101,8 +4104,7 @@ export default function App() {
           ...transferRequest,
           operationId: transferOperationId
         });
-        clearPendingTransferOperationId(currentUser.uid, 'movement');
-        transferOperationId = null;
+        transferCommitted = true;
 
       } else {
         // Ingreso o Gasto
@@ -4155,8 +4157,10 @@ export default function App() {
       handleResetTxForm();
       setShowNewTxModal(false);
       toast.success('Movimiento registrado con éxito.');
+      if (transferCommitted) clearPendingTransferOperationId(currentUser.uid, 'movement');
+      transferOperationId = null;
     } catch (err) {
-      if (transferOperationId && !isAmbiguousTransferError(err)) {
+      if (transferOperationId && (transferCommitted || !isAmbiguousTransferError(err))) {
         clearPendingTransferOperationId(currentUser.uid, 'movement');
       }
       console.error("Error al registrar movimiento:", err);
