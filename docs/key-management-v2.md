@@ -16,6 +16,8 @@ La pantalla de Seguridad permite crear la frase, generar un sobre v2 y mostrar e
 
 La interfaz guarda el sobre en `usuarios/{uid}/seguridad/keyEnvelopeV2` con estado `pending_confirmation`; tras la confirmación, el estado cambia a `ready`. Un identificador aleatorio y transacciones de Firestore evitan confirmar un sobre reemplazado por otra sesión. Si la ventana se cierra antes de confirmar, se puede reiniciar la preparación y generar un código nuevo.
 
+La pantalla también permite comprobar el desbloqueo con la frase o el código contra el sobre confirmado. La clave recuperada se descarta al terminar; la verificación no la instala en el estado activo ni cifra o descifra registros financieros.
+
 Este paso prepara una clave para la futura migración, pero no la activa. El login sigue usando el mecanismo actual; los documentos y datos financieros existentes no se reescriben ni cambian de clave.
 
 ## Pendientes antes de activar
