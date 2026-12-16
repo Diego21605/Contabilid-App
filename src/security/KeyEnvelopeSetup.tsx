@@ -60,6 +60,8 @@ export default function KeyEnvelopeSetup({ uid }: KeyEnvelopeSetupProps) {
       .then(snapshot => {
         if (!active) return;
         if (!snapshot.exists()) {
+          setPendingSetupId(null);
+          setSetupTargetId(null);
           setStatus('missing');
           return;
         }
@@ -67,12 +69,15 @@ export default function KeyEnvelopeSetup({ uid }: KeyEnvelopeSetupProps) {
         const savedStatus = savedData?.status;
         if (savedStatus === 'ready') {
           setPendingSetupId(null);
+          setSetupTargetId(null);
           setStatus('ready');
         } else if (savedStatus === 'pending_confirmation' && typeof savedData?.setupId === 'string') {
           setPendingSetupId(savedData.setupId);
+          setSetupTargetId(savedData.setupId);
           setStatus('pending');
         } else {
           setPendingSetupId(null);
+          setSetupTargetId(null);
           setStatus('error');
         }
       })
@@ -160,7 +165,7 @@ export default function KeyEnvelopeSetup({ uid }: KeyEnvelopeSetupProps) {
         setStatus('ready');
         setError('Ya existe una clave v2 confirmada; no se reemplazó.');
       } else if (cause instanceof Error && cause.message === 'KEY_ENVELOPE_CHANGED') {
-        setError('La preparación cambió en otro dispositivo. Actualiza el estado e intenta de nuevo.');
+        setError('La preparación cambió en otro dispositivo. Se actualizará el estado; genera el código de nuevo.');
         setStatusReload(value => value + 1);
       } else {
         setError('No se pudo preparar la clave. Revisa la conexión e intenta de nuevo.');
