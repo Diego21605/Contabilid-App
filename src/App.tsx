@@ -7,7 +7,7 @@ import { localDateKey, planRecurringDates, type RecurrenceFrequency } from './do
 import { executeAutomaticDebit, payDebt, updateLinkedDebt } from './application/financialOperations';
 import { createAccountWithOpening, migrateTrackedOpeningMovements, previewBalance, applyBalancePreview } from './application/recalculateBalance';
 import { nextStatus, statusOf } from './domain/movementLifecycle';
-import { validateReceiptImage } from './domain/receiptOcr';
+import { extractReceipt, type ReceiptOcrResult, validateReceiptImage } from './domain/receiptOcr';
 import { addFinancialDays, differenceInFinancialDays, getFinancialDateKey, getFinancialMonthKey, getFinancialMonthKeyAtOffset, getFinancialWeekStartKey, getMovementDateKey, normalizeUtcTimestamp } from './domain/financialDate';
 import { accountBalanceDelta, isAccountExpense, isAccountIncome, isFinancialExpense, isFinancialIncome, isInternalTransfer, isOpeningMovement, sumFinancialExpense, sumFinancialIncome } from './domain/financialActivity';
 import jsPDF from 'jspdf';
@@ -533,12 +533,7 @@ export default function App() {
   const [ocrPreviewUrl, setOcrPreviewUrl] = useState<string | null>(null);
   const [ocrLoading, setOcrLoading] = useState(false);
   const [ocrError, setOcrError] = useState<string | null>(null);
-  const [ocrResult, setOcrResult] = useState<{
-    place: string;
-    date: string;
-    value: number;
-    products: { name: string; qty: number; price: number }[];
-  } | null>(null);
+  const [ocrResult, setOcrResult] = useState<ReceiptOcrResult | null>(null);
 
   // Categorías personalizadas en base de datos
   const [dbCategories, setDbCategories] = useState<{
@@ -2657,7 +2652,7 @@ export default function App() {
     reader.readAsDataURL(file);
   };
 
-  // Previsualiza el recibo y falla explícitamente hasta configurar un extractor real.
+  // Extrae los datos del recibo en el dispositivo; nunca envía la imagen a un servicio externo.
   const handleOcrUpload = async (file: File) => {
     if (!currentUser) return;
     setOcrLoading(true);
@@ -2672,17 +2667,31 @@ export default function App() {
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') setOcrPreviewUrl(reader.result);
-    };
-    reader.onerror = () => {
-      setOcrError('No se pudo leer el archivo seleccionado.');
-    };
-    reader.readAsDataURL(file);
+    try {
+      const previewUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === 'string') resolve(reader.result);
+          else reject(new Error('No se pudo leer la vista previa.'));
+        };
+        reader.onerror = () => reject(new Error('No se pudo leer el archivo seleccionado.'));
+        reader.readAsDataURL(file);
+      });
+      setOcrPreviewUrl(previewUrl);
 
-    setOcrError('La extracción OCR real aún no está configurada. El recibo no se registró y no se generaron datos.');
-    setOcrLoading(false);
+      const extraction = await extractReceipt(file);
+      if (extraction.success === false) {
+        setOcrError(extraction.error);
+        return;
+      }
+
+      setOcrResult(extraction.data);
+    } catch (error) {
+      console.error('Error al procesar el recibo con OCR local:', error);
+      setOcrError('No se pudo procesar el recibo en este dispositivo. Intenta con una foto más nítida.');
+    } finally {
+      setOcrLoading(false);
+    }
   };
 
 
@@ -6943,7 +6952,7 @@ export class DashboardComponent {
                             <Sparkles className="w-5 h-5 text-emerald-400 animate-pulse" />
                             Escáner de Recibos OCR
                           </h3>
-                          <p className="text-xs text-slate-400 mt-1">El escáner solo registrará datos después de una extracción real y de que revises el resultado.</p>
+                          <p className="text-xs text-slate-400 mt-1">El OCR se procesa en este dispositivo. El recibo no se envía a un servicio externo.</p>
                         </div>
 
                         {/* File Upload Zone */}
@@ -6974,7 +6983,7 @@ export class DashboardComponent {
                         {ocrLoading && (
                           <div className="p-4 bg-slate-950/60 border border-white/10 rounded-xl flex flex-col items-center justify-center gap-3">
                             <Loader2 className="w-6 h-6 animate-spin text-emerald-400" />
-                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest animate-pulse">Procesando con IA...</p>
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest animate-pulse">Procesando OCR en este dispositivo...</p>
                           </div>
                         )}
                       </div>
@@ -7013,27 +7022,32 @@ export class DashboardComponent {
                             </div>
                           </div>
 
-                          {/* Products Table */}
-                          <div className="bg-slate-950/30 border border-white/5 rounded-xl overflow-hidden mt-1">
-                            <div className="p-3 border-b border-white/5 bg-slate-900/40 text-[10px] font-bold text-slate-500 uppercase tracking-wider grid grid-cols-12 gap-2">
-                              <span className="col-span-6">Producto</span>
-                              <span className="col-span-2 text-center">Cant</span>
-                              <span className="col-span-4 text-right">Precio</span>
+                          {ocrResult.products.length > 0 && (
+                            <div className="bg-slate-950/30 border border-white/5 rounded-xl overflow-hidden mt-1">
+                              <div className="p-3 border-b border-white/5 bg-slate-900/40 text-[10px] font-bold text-slate-500 uppercase tracking-wider grid grid-cols-12 gap-2">
+                                <span className="col-span-6">Producto</span>
+                                <span className="col-span-2 text-center">Cant</span>
+                                <span className="col-span-4 text-right">Precio</span>
+                              </div>
+                              <div className="divide-y divide-white/5 max-h-[160px] overflow-y-auto">
+                                {ocrResult.products.map((product, productIndex) => (
+                                  <div key={productIndex} className="p-3 text-xs text-slate-300 grid grid-cols-12 gap-2 hover:bg-white/5">
+                                    <span className="col-span-6 truncate font-medium">{product.name}</span>
+                                    <span className="col-span-2 text-center font-mono">{product.qty}</span>
+                                    <span className="col-span-4 text-right font-mono text-white">${product.price.toLocaleString('es-CO')}</span>
+                                  </div>
+                                ))}
+                              </div>
                             </div>
-                            <div className="divide-y divide-white/5 max-h-[160px] overflow-y-auto">
-                              {ocrResult.products.map((p, pidx) => (
-                                <div key={pidx} className="p-3 text-xs text-slate-300 grid grid-cols-12 gap-2 hover:bg-white/5">
-                                  <span className="col-span-6 truncate font-medium">{p.name}</span>
-                                  <span className="col-span-2 text-center font-mono">{p.qty}</span>
-                                  <span className="col-span-4 text-right font-mono text-white">${p.price.toLocaleString('es-CO')}</span>
-                                </div>
-                              ))}
-                            </div>
-                            <div className="p-3.5 bg-slate-900/60 border-t border-white/5 flex justify-between items-center text-xs">
-                              <span className="font-bold text-slate-400">Total Facturado Extrapolado</span>
-                              <strong className="text-base text-white font-mono font-black">${ocrResult.value.toLocaleString('es-CO')}</strong>
-                            </div>
+                          )}
+                          <div className="p-3.5 bg-slate-900/60 border border-white/5 rounded-xl flex justify-between items-center text-xs">
+                            <span className="font-bold text-slate-400">Total leído</span>
+                            <strong className="text-base text-white font-mono font-black">${ocrResult.value.toLocaleString('es-CO')}</strong>
                           </div>
+                          <details className="bg-slate-950/40 border border-white/5 rounded-xl p-4">
+                            <summary className="text-xs font-bold text-slate-300 cursor-pointer">Texto reconocido para revisar</summary>
+                            <pre className="mt-3 max-h-48 overflow-auto whitespace-pre-wrap break-words text-[11px] text-slate-400">{ocrResult.rawText}</pre>
+                          </details>
 
                           {/* Account select and register action */}
                           <div className="p-4 bg-slate-950/50 border border-white/5 rounded-xl flex flex-col gap-3 mt-1">
