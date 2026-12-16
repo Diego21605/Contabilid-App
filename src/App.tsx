@@ -7464,29 +7464,22 @@ export class DashboardComponent {
                       })();
                       const userName = currentUser?.displayName || currentUser?.email?.split('@')[0] || 'Diego';
 
-                      const thisMonth = now.getMonth();
-                      const thisYear = now.getFullYear();
+                      const currentMonthKey = getFinancialMonthKey(now);
+                      const previousMonthKey = getFinancialMonthKeyAtOffset(now, -1);
 
-                      const prevMonthIndex = thisMonth === 0 ? 11 : thisMonth - 1;
-                      const prevMonthYear = thisMonth === 0 ? thisYear - 1 : thisYear;
-
-                      // Transacciones mes actual
-                      const txsThisMonth = transactions.filter(t => {
-                        if (!t.date) return false;
-                        const d = new Date(t.date);
-                        return d.getFullYear() === thisYear && d.getMonth() === thisMonth;
-                      });
+                      // Transacciones del mes contable actual
+                      const txsThisMonth = transactions.filter(t =>
+                        getMovementDateKey(t.fecha, t.date).slice(0, 7) === currentMonthKey
+                      );
 
                       const ingresosMes = txsThisMonth.filter(isFinancialIncome).reduce((sum, t) => sum + t.amount, 0);
                       const gastosMes = txsThisMonth.filter(isFinancialExpense).reduce((sum, t) => sum + t.amount, 0);
                       const ahorroMes = ingresosMes - gastosMes;
 
                       // Transacciones mes anterior
-                      const txsPrevMonth = transactions.filter(t => {
-                        if (!t.date) return false;
-                        const d = new Date(t.date);
-                        return d.getFullYear() === prevMonthYear && d.getMonth() === prevMonthIndex;
-                      });
+                      const txsPrevMonth = transactions.filter(t =>
+                        getMovementDateKey(t.fecha, t.date).slice(0, 7) === previousMonthKey
+                      );
 
                       const ingresosPrev = txsPrevMonth.filter(isFinancialIncome).reduce((sum, t) => sum + t.amount, 0);
                       const gastosPrev = txsPrevMonth.filter(isFinancialExpense).reduce((sum, t) => sum + t.amount, 0);
@@ -8488,21 +8481,16 @@ export class DashboardComponent {
                             const isSelected = selectedAccountId === acc.id;
                             
                             // Obtener estadísticas de ingresos/egresos del mes para este cuenta
-                            const thisMonth = new Date().getMonth();
-                            const thisYear = new Date().getFullYear();
+                            const currentMonthKey = getFinancialMonthKey(new Date());
                             const accTxs = transactions.filter(t => (t as any).accountId === acc.id || (t as any).cuentaId === acc.id);
                             
-                            const monthIn = accTxs.filter(t => {
-                              if (!t.date) return false;
-                              const d = new Date(t.date);
-                              return isAccountIncome(t) && d.getFullYear() === thisYear && d.getMonth() === thisMonth;
-                            }).reduce((sum, t) => sum + t.amount, 0);
+                            const monthIn = accTxs.filter(t =>
+                              isAccountIncome(t) && getMovementDateKey(t.fecha, t.date).slice(0, 7) === currentMonthKey
+                            ).reduce((sum, t) => sum + t.amount, 0);
 
-                            const monthOut = accTxs.filter(t => {
-                              if (!t.date) return false;
-                              const d = new Date(t.date);
-                              return isAccountExpense(t) && d.getFullYear() === thisYear && d.getMonth() === thisMonth;
-                            }).reduce((sum, t) => sum + t.amount, 0);
+                            const monthOut = accTxs.filter(t =>
+                              isAccountExpense(t) && getMovementDateKey(t.fecha, t.date).slice(0, 7) === currentMonthKey
+                            ).reduce((sum, t) => sum + t.amount, 0);
 
                             const lastTx = accTxs.length > 0 ? accTxs[0] : null;
                             const cStyles = getAccountColorStyles(acc.color);
@@ -10385,12 +10373,11 @@ export class DashboardComponent {
                   const remainingBudget = totalBudgeted - totalSpentBudgets;
 
                   const now = new Date();
+                  const currentMonthKey = getFinancialMonthKey(now);
                   const totalIncomeMonth = transactions
-                    .filter(t => {
-                      if (!isFinancialIncome(t)) return false;
-                      const d = new Date(t.date || (t as any).fecha || '');
-                      return !isNaN(d.getTime()) && d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
-                    })
+                    .filter(t =>
+                      isFinancialIncome(t) && getMovementDateKey(t.fecha, t.date).slice(0, 7) === currentMonthKey
+                    )
                     .reduce((sum, t) => sum + (t.amount || 0), 0);
                   const baseIncome = totalIncomeMonth > 0
                     ? totalIncomeMonth
