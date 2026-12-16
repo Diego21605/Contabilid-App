@@ -33,6 +33,7 @@ export function clearPendingTransferOperationId(
 const AMBIGUOUS_FIRESTORE_CODES = new Set([
   'aborted',
   'cancelled',
+  'transfer-operation-conflict',
   'deadline-exceeded',
   'internal',
   'unknown',
