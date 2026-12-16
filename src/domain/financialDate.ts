@@ -22,9 +22,8 @@ function zonedDateKey(date: Date, timeZone: string): string {
 
 /** Current or supplied calendar date in the app's financial timezone. */
 export function getFinancialDateKey(value: unknown = new Date(), timeZone = FINANCIAL_TIME_ZONE): string {
-  if (typeof value === 'string') {
-    const dateKey = validDateKey(value);
-    if (dateKey) return dateKey;
+  if (typeof value === 'string' && value.length === 10 && value[4] === '-' && value[7] === '-') {
+    return validDateKey(value) || '';
   }
   const date = value instanceof Date ? value : typeof value === 'string' || typeof value === 'number' ? new Date(value) : null;
   if (!date || Number.isNaN(date.getTime())) return '';
@@ -60,8 +59,11 @@ export function dateOnlyToUtcIso(dateKey: string): string {
 
 /** Keep valid timestamps in UTC; interpret date-only input as a calendar date. */
 export function normalizeUtcTimestamp(value: string): string {
-  const dateKey = validDateKey(value);
-  if (dateKey) return dateOnlyToUtcIso(dateKey);
+  if (value.length === 10 && value[4] === '-' && value[7] === '-') {
+    const dateKey = validDateKey(value);
+    if (!dateKey) throw new Error('Fecha contable inválida.');
+    return dateOnlyToUtcIso(dateKey);
+  }
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) throw new Error('Fecha y hora inválidas.');
   return date.toISOString();
