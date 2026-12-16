@@ -1227,7 +1227,7 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.setAttribute("href", url);
-      link.setAttribute("download", `contabilid_app_multisheet_report_${new Date().toISOString().slice(0,10)}.xls`);
+      link.setAttribute("download", `contabilid_app_multisheet_report_${getFinancialDateKey(new Date())}.xls`);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -1334,7 +1334,7 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.setAttribute("href", url);
-      link.setAttribute("download", `contabilid_app_export_sin_cifrar_${new Date().toISOString().slice(0,10)}.json`);
+      link.setAttribute("download", `contabilid_app_export_sin_cifrar_${getFinancialDateKey(new Date())}.json`);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -9680,9 +9680,7 @@ export class DashboardComponent {
                                     }, {} as Record<string, Transaction[]>);
 
                                     const todayStr = getFinancialDateKey(new Date());
-                                    const yesterdayObj = new Date();
-                                    yesterdayObj.setDate(yesterdayObj.getDate() - 1);
-                                    const yesterdayStr = yesterdayObj.toISOString().split('T')[0];
+                                    const yesterdayStr = addFinancialDays(todayStr, -1);
 
                                     return Object.entries(grouped)
                                       .sort(([a], [b]) => b.localeCompare(a))
