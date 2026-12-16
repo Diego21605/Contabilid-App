@@ -3418,24 +3418,19 @@ export default function App() {
   // Obtener consumo según la periodicidad del presupuesto (semanal, quincenal, mensual, anual)
   const getPeriodSpendForCategory = (budgetCategory: string, period: 'semanal' | 'quincenal' | 'mensual' | 'anual' = 'mensual') => {
     if (!transactions || transactions.length === 0) return 0;
-    const now = new Date();
-    let startDate = new Date();
+    const nowDateKey = getFinancialDateKey(new Date());
+    const [year, month, day] = nowDateKey.split('-').map(Number);
+    const monthKey = `${year}-${String(month).padStart(2, '0')}`;
+    let startDateKey: string;
 
     if (period === 'semanal') {
-      const day = now.getDay();
-      const diffToMonday = (day === 0 ? -6 : 1) - day;
-      startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diffToMonday, 0, 0, 0);
+      startDateKey = getFinancialWeekStartKey(nowDateKey);
     } else if (period === 'quincenal') {
-      if (now.getDate() <= 15) {
-        startDate = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0);
-      } else {
-        startDate = new Date(now.getFullYear(), now.getMonth(), 16, 0, 0, 0);
-      }
+      startDateKey = `${monthKey}-${day <= 15 ? '01' : '16'}`;
     } else if (period === 'anual') {
-      startDate = new Date(now.getFullYear(), 0, 1, 0, 0, 0);
+      startDateKey = `${year}-01-01`;
     } else {
-      // Mensual
-      startDate = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0);
+      startDateKey = `${monthKey}-01`;
     }
 
     return transactions
@@ -3444,9 +3439,7 @@ export default function App() {
         if (!isExpense) return false;
 
         const txDateKey = getMovementDateKey(tx.fecha, tx.date);
-        const startDateKey = getFinancialDateKey(startDate);
-        const todayDateKey = getFinancialDateKey(now);
-        if (!txDateKey || txDateKey < startDateKey || txDateKey > todayDateKey) return false;
+        if (!txDateKey || txDateKey < startDateKey || txDateKey > nowDateKey) return false;
 
         return isCategoryMatch(tx.category || (tx as any).categoria || '', budgetCategory);
       })
@@ -6525,18 +6518,18 @@ export class DashboardComponent {
                   const last12MonthsData: { label: string; value: number }[] = [];
                   const monthNames = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
                   let totalHistoricalExpenses = 0;
+                  const [financialYear, financialMonth] = getFinancialMonthKey(today).split('-').map(Number);
 
                   for (let i = 11; i >= 0; i--) {
-                    const d = new Date(today.getFullYear(), today.getMonth() - i, 1);
-                    const y = d.getFullYear();
-                    const m = d.getMonth();
+                    const d = new Date(Date.UTC(financialYear, financialMonth - 1 - i, 1));
+                    const y = d.getUTCFullYear();
+                    const m = d.getUTCMonth();
                     const label = `${monthNames[m]} ${String(y).slice(-2)}`;
                     
-                    const txsInMonth = transactions.filter(t => {
-                      if (!t.date) return false;
-                      const txDate = new Date(t.date);
-                      return txDate.getFullYear() === y && txDate.getMonth() === m;
-                    });
+                    const monthKey = `${y}-${String(m + 1).padStart(2, '0')}`;
+                    const txsInMonth = transactions.filter(t =>
+                      getMovementDateKey(t.fecha, t.date).slice(0, 7) === monthKey
+                    );
                     
                     const monthlyExpenses = txsInMonth
                       .filter(isFinancialExpense)
@@ -7088,25 +7081,16 @@ export class DashboardComponent {
                         {(() => {
                           // 1. REPORTE COMPARATIVO ENTRE PERÍODOS
                           if (reportType === 'comparativo-periodos') {
-                            const now = new Date();
-                            const currentMonth = now.getMonth();
-                            const currentYear = now.getFullYear();
-                            const prevMonth = currentMonth === 0 ? 11 : currentMonth - 1;
-                            const prevYear = currentMonth === 0 ? currentYear - 1 : currentYear;
+                            const currentMonthKey = getFinancialMonthKey(new Date());
+                            const previousMonthKey = getFinancialMonthKeyAtOffset(new Date(), -1);
 
-                            const currentMonthTxs = transactions.filter(t => {
-                              const dStr = t.date || (t as any).fecha;
-                              if (!dStr) return false;
-                              const d = new Date(dStr);
-                              return !isNaN(d.getTime()) && d.getFullYear() === currentYear && d.getMonth() === currentMonth;
-                            });
+                            const currentMonthTxs = transactions.filter(t =>
+                              getMovementDateKey(t.fecha, t.date).slice(0, 7) === currentMonthKey
+                            );
 
-                            const prevMonthTxs = transactions.filter(t => {
-                              const dStr = t.date || (t as any).fecha;
-                              if (!dStr) return false;
-                              const d = new Date(dStr);
-                              return !isNaN(d.getTime()) && d.getFullYear() === prevYear && d.getMonth() === prevMonth;
-                            });
+                            const prevMonthTxs = transactions.filter(t =>
+                              getMovementDateKey(t.fecha, t.date).slice(0, 7) === previousMonthKey
+                            );
 
                             const incCurrent = currentMonthTxs.filter(isFinancialIncome).reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
                             const expCurrent = currentMonthTxs.filter(isFinancialExpense).reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
@@ -7228,8 +7212,7 @@ export class DashboardComponent {
                           // 4. REPORTE ANUAL CONSOLIDADO
                           if (reportType === 'reporte-anual') {
                             const months = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
-                            const now = new Date();
-                            const currentYear = now.getFullYear();
+                            const currentYear = Number(getFinancialMonthKey(new Date()).slice(0, 4));
 
                             return (
                               <div className="bg-slate-950/40 border border-white/5 rounded-xl overflow-hidden">
@@ -7241,12 +7224,10 @@ export class DashboardComponent {
                                 </div>
                                 <div className="divide-y divide-white/5 max-h-[260px] overflow-y-auto">
                                   {months.map((m, i) => {
-                                    const monthTxs = transactions.filter(t => {
-                                      const dStr = t.date || (t as any).fecha;
-                                      if (!dStr) return false;
-                                      const d = new Date(dStr);
-                                      return !isNaN(d.getTime()) && d.getFullYear() === currentYear && d.getMonth() === i;
-                                    });
+                                    const monthKey = `${currentYear}-${String(i + 1).padStart(2, '0')}`;
+                                    const monthTxs = transactions.filter(t =>
+                                      getMovementDateKey(t.fecha, t.date).slice(0, 7) === monthKey
+                                    );
                                     const inc = monthTxs.filter(isFinancialIncome).reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
                                     const exp = monthTxs.filter(isFinancialExpense).reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
                                     const net = inc - exp;
