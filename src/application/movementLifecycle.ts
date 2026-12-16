@@ -109,8 +109,11 @@ async function commitNewMovement(db: Firestore, uid: string, key: CryptoKey, dat
     const prepared = await prepareAccountWrites(account, impact, 1, key, 1);
     const encrypted = await encryptDoc({
       ...data,
-      ...(recurring ?? {}),
-      ...(recurring ? { recurringInstanceKey: recurring.instanceKey, recurringInstanceDate: recurring.occurrenceDate } : {}),
+      ...(recurring ? {
+        recurringTemplateId: recurring.templateId,
+        recurringInstanceDate: recurring.occurrenceDate,
+        recurringInstanceKey: recurring.instanceKey
+      } : {}),
       accountImpact: impact,
       reconciliationStatus: parsed.status,
       estadoConciliacion: parsed.status
@@ -145,7 +148,7 @@ export async function recordRecurringAccountMovement(
 ): Promise<boolean> {
   const { key } = validateNewMovement(uid, rawKey, data);
   validateId(templateId, 'Plantilla recurrente');
-  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(occurrenceDate)) throw new Error('Fecha de recurrencia inválida.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(occurrenceDate)) throw new Error('Fecha de recurrencia inválida.');
   const instanceKey = templateId + ':' + occurrenceDate;
   const movementId = await recurringMovementDocumentId(uid, templateId, occurrenceDate);
   const movementRef = doc(db, 'usuarios', uid, 'movimientos', movementId);
