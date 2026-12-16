@@ -6,6 +6,7 @@ import { mutateMovement, recordAccountMovement } from './application/movementLif
 import { executeAutomaticDebit, payDebt, updateLinkedDebt } from './application/financialOperations';
 import { createAccountWithOpening, migrateTrackedOpeningMovements, previewBalance, applyBalancePreview } from './application/recalculateBalance';
 import { nextStatus, statusOf } from './domain/movementLifecycle';
+import { addFinancialDays, differenceInFinancialDays, getFinancialDateKey, getFinancialMonthKey, getFinancialMonthKeyAtOffset, getFinancialWeekStartKey, getMovementDateKey, normalizeUtcTimestamp } from './domain/financialDate';
 import { accountBalanceDelta, isAccountExpense, isAccountIncome, isFinancialExpense, isFinancialIncome, isInternalTransfer, isOpeningMovement, sumFinancialExpense, sumFinancialIncome } from './domain/financialActivity';
 import jsPDF from 'jspdf';
 import {
@@ -681,7 +682,7 @@ export default function App() {
   const [newAccountColor, setNewAccountColor] = useState<string>('emerald');
   const [newAccountIcon, setNewAccountIcon] = useState<string>('wallet');
   const [newAccountBalance, setNewAccountBalance] = useState('');
-  const [newAccountDebtStartDate, setNewAccountDebtStartDate] = useState(new Date().toISOString().split('T')[0]);
+  const [newAccountDebtStartDate, setNewAccountDebtStartDate] = useState(getFinancialDateKey(new Date()));
   const [newAccountDebtDueDate, setNewAccountDebtDueDate] = useState('');
   const [newAccountLoading, setNewAccountLoading] = useState(false);
   const [newAccountAlias, setNewAccountAlias] = useState('');
@@ -782,7 +783,7 @@ export default function App() {
   const [newTxTargetAccountId, setNewTxTargetAccountId] = useState('');
   const [newTxCategory, setNewTxCategory] = useState('🍔 Alimentación');
   const [newTxAmount, setNewTxAmount] = useState('');
-  const [newTxDate, setNewTxDate] = useState(new Date().toISOString().split('T')[0]);
+  const [newTxDate, setNewTxDate] = useState(getFinancialDateKey(new Date()));
   const [newTxNotes, setNewTxNotes] = useState('');
   const [newTxAttachment, setNewTxAttachment] = useState<string | null>(null);
   const [newTxAttachmentName, setNewTxAttachmentName] = useState('');
@@ -1226,7 +1227,7 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.setAttribute("href", url);
-      link.setAttribute("download", `contabilid_app_multisheet_report_${new Date().toISOString().slice(0,10)}.xls`);
+      link.setAttribute("download", `contabilid_app_multisheet_report_${getFinancialDateKey(new Date())}.xls`);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -1258,7 +1259,7 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'contabilid_app_respaldo_cifrado_' + new Date().toISOString().slice(0, 10) + '.json';
+      link.download = 'contabilid_app_respaldo_cifrado_' + getFinancialDateKey(new Date()) + '.json';
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -1333,7 +1334,7 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.setAttribute("href", url);
-      link.setAttribute("download", `contabilid_app_export_sin_cifrar_${new Date().toISOString().slice(0,10)}.json`);
+      link.setAttribute("download", `contabilid_app_export_sin_cifrar_${getFinancialDateKey(new Date())}.json`);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -1499,29 +1500,22 @@ export default function App() {
   const smartCategoryInsights = React.useMemo(() => {
     if (transactions.length === 0) return [];
 
-    const now = new Date();
-    const currentYear = now.getFullYear();
-    const currentMonth = now.getMonth() + 1;
-
-    const prevMonthDate = new Date(currentYear, now.getMonth() - 1, 1);
-    const prevYear = prevMonthDate.getFullYear();
-    const prevMonth = prevMonthDate.getMonth() + 1;
+    const currentMonthKey = getFinancialMonthKey(new Date());
+    const prevMonthKey = getFinancialMonthKeyAtOffset(new Date(), -1);
 
     const currentTotals: Record<string, number> = {};
     const prevTotals: Record<string, number> = {};
 
     transactions.forEach((tx) => {
-      if (!tx.date || tx.type === 'transfer' || tx.tipo === 'transferencia') return;
+      if (tx.type === 'transfer' || tx.tipo === 'transferencia') return;
 
-      const d = new Date(tx.date);
-      const txYear = d.getFullYear();
-      const txMonth = d.getMonth() + 1;
+      const txMonthKey = getMovementDateKey(tx.fecha, tx.date).slice(0, 7);
       const cat = tx.category || tx.categoria || 'Otros';
       const amount = Number(tx.amount || tx.monto) || 0;
 
-      if (txYear === currentYear && txMonth === currentMonth) {
+      if (txMonthKey === currentMonthKey) {
         currentTotals[cat] = (currentTotals[cat] || 0) + amount;
-      } else if (txYear === prevYear && txMonth === prevMonth) {
+      } else if (txMonthKey === prevMonthKey) {
         prevTotals[cat] = (prevTotals[cat] || 0) + amount;
       }
     });
@@ -1643,17 +1637,12 @@ export default function App() {
     if (activeModule !== 'dashboard' || !currentUser || transactions.length === 0) return;
 
     // Filtrar transacciones del mes actual (Julio 2026 en nuestro simulador / entorno)
-    const today = new Date();
-    const currentYear = today.getFullYear();
-    const currentMonth = today.getMonth() + 1;
+    const currentMonthKey = getFinancialMonthKey(new Date());
 
-    // Calcular flujos del mes actual
-    const currentMonthTxs = transactions.filter(t => {
-      if (!t.date) return false;
-      const d = new Date(t.date);
-      // Validar si la fecha es de este mes
-      return d.getFullYear() === currentYear && (d.getMonth() + 1) === currentMonth;
-    });
+    // Calcular flujos del mes financiero actual
+    const currentMonthTxs = transactions.filter(t =>
+      getMovementDateKey(t.fecha, t.date).slice(0, 7) === currentMonthKey
+    );
 
     const barIncome = currentMonthTxs
       .filter(isFinancialIncome)
@@ -2260,7 +2249,7 @@ export default function App() {
   useEffect(() => {
     if (!dbBudgets.length || !transactions.length) return;
 
-    const currentYearMonth = new Date().toISOString().slice(0, 7);
+    const currentYearMonth = getFinancialMonthKey(new Date());
 
     dbBudgets.forEach(budget => {
       const currentSpend = getMonthlySpendForCategory(budget.category);
@@ -2750,7 +2739,7 @@ export default function App() {
         type: 'expense',
         category: ocrResult.place.toLowerCase().includes('estación') ? 'Transporte' : 'Alimentación',
         description: `Compra OCR en ${ocrResult.place}`,
-        date: new Date(ocrResult.date).toISOString()
+        date: normalizeUtcTimestamp(String(ocrResult.date))
       });
 
       toast.success(`Gasto de $${ocrResult.value.toLocaleString('es-CO')} registrado exitosamente en la cuenta ${targetAccount.nombre}.`);
@@ -2883,13 +2872,14 @@ export default function App() {
     }
 
     const monthsLeft = remaining / totalMonthlyRate;
-    const today = new Date('2026-07-30T05:54:45-07:00');
+    const today = new Date();
     const targetDate = new Date(today.getTime() + monthsLeft * 30.4375 * 24 * 60 * 60 * 1000);
 
     const dateFormatted = targetDate.toLocaleDateString('es-CO', {
       day: 'numeric',
       month: 'long',
-      year: 'numeric'
+      year: 'numeric',
+      timeZone: 'America/Bogota'
     });
 
     return {
@@ -3033,16 +3023,10 @@ export default function App() {
   const calculateDaysLeft = (dueDateStr: string): number | null => {
     if (!dueDateStr) return null;
     try {
-      const today = new Date('2026-07-02T08:18:18-07:00'); // Hora base de la sesión actual
-      const targetDate = new Date(dueDateStr);
-      if (isNaN(targetDate.getTime())) return null;
-      
-      const tStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-      const tEnd = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate());
-      
-      const diffTime = tEnd.getTime() - tStart.getTime();
-      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-      return diffDays;
+      const todayDateKey = getFinancialDateKey(new Date());
+      const dueDateKey = getFinancialDateKey(dueDateStr);
+      if (!todayDateKey || !dueDateKey) return null;
+      return differenceInFinancialDays(todayDateKey, dueDateKey);
     } catch {
       return null;
     }
@@ -3052,7 +3036,9 @@ export default function App() {
   const formatDueDateSpanish = (dateStr: string): string => {
     if (!dateStr) return '';
     try {
-      const parts = dateStr.split('-');
+      const dateKey = getFinancialDateKey(dateStr);
+      if (!dateKey) return dateStr;
+      const parts = dateKey.split('-');
       if (parts.length === 3) {
         const day = parseInt(parts[2], 10);
         const monthIndex = parseInt(parts[1], 10) - 1;
@@ -3069,7 +3055,8 @@ export default function App() {
   const formatDateDisplay = (dateStr: string): string => {
     if (!dateStr) return '';
     try {
-      const cleanDate = dateStr.includes('T') ? dateStr.split('T')[0] : dateStr;
+      const cleanDate = getFinancialDateKey(dateStr);
+      if (!cleanDate) return dateStr;
       const parts = cleanDate.split('-');
       if (parts.length === 3) {
         return `${parts[2]}/${parts[1]}/${parts[0]}`;
@@ -3177,7 +3164,7 @@ export default function App() {
       setNewDebtDueDate('');
       setNewDebtType('card');
       setNewDebtInterestRate('28');
-      setNewDebtStartDate(new Date().toISOString().split('T')[0]);
+      setNewDebtStartDate(getFinancialDateKey(new Date()));
       setIsAddDebtModalOpen(false);
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `usuarios/${currentUser.uid}/deudas`);
@@ -3410,16 +3397,14 @@ export default function App() {
 
   const getMonthlySpendForCategory = (budgetCategory: string) => {
     const now = new Date();
-    const currentYear = now.getFullYear();
-    const currentMonth = now.getMonth(); // 0-11
-    const yearMonthPrefix = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}`;
+    const yearMonthPrefix = getFinancialMonthKey(now);
 
     return transactions
       .filter(tx => {
         const isExpense = isFinancialExpense(tx);
         if (!isExpense) return false;
 
-        const txDateStr = tx.date || (tx as any).fecha || '';
+        const txDateStr = getMovementDateKey(tx.fecha, tx.date);
         const isCurrentMonth = txDateStr.startsWith(yearMonthPrefix);
         if (!isCurrentMonth) return false;
 
@@ -3431,24 +3416,19 @@ export default function App() {
   // Obtener consumo según la periodicidad del presupuesto (semanal, quincenal, mensual, anual)
   const getPeriodSpendForCategory = (budgetCategory: string, period: 'semanal' | 'quincenal' | 'mensual' | 'anual' = 'mensual') => {
     if (!transactions || transactions.length === 0) return 0;
-    const now = new Date();
-    let startDate = new Date();
+    const nowDateKey = getFinancialDateKey(new Date());
+    const [year, month, day] = nowDateKey.split('-').map(Number);
+    const monthKey = `${year}-${String(month).padStart(2, '0')}`;
+    let startDateKey: string;
 
     if (period === 'semanal') {
-      const day = now.getDay();
-      const diffToMonday = (day === 0 ? -6 : 1) - day;
-      startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diffToMonday, 0, 0, 0);
+      startDateKey = getFinancialWeekStartKey(nowDateKey);
     } else if (period === 'quincenal') {
-      if (now.getDate() <= 15) {
-        startDate = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0);
-      } else {
-        startDate = new Date(now.getFullYear(), now.getMonth(), 16, 0, 0, 0);
-      }
+      startDateKey = `${monthKey}-${day <= 15 ? '01' : '16'}`;
     } else if (period === 'anual') {
-      startDate = new Date(now.getFullYear(), 0, 1, 0, 0, 0);
+      startDateKey = `${year}-01-01`;
     } else {
-      // Mensual
-      startDate = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0);
+      startDateKey = `${monthKey}-01`;
     }
 
     return transactions
@@ -3456,10 +3436,8 @@ export default function App() {
         const isExpense = isFinancialExpense(tx);
         if (!isExpense) return false;
 
-        const txDateStr = tx.date || (tx as any).fecha || '';
-        const tDate = new Date(txDateStr);
-        if (isNaN(tDate.getTime())) return false;
-        if (tDate < startDate || tDate > now) return false;
+        const txDateKey = getMovementDateKey(tx.fecha, tx.date);
+        if (!txDateKey || txDateKey < startDateKey || txDateKey > nowDateKey) return false;
 
         return isCategoryMatch(tx.category || (tx as any).categoria || '', budgetCategory);
       })
@@ -3476,10 +3454,10 @@ export default function App() {
       const isExpense = isFinancialExpense(tx);
       if (!isExpense) return false;
 
-      const txDateStr = tx.date || (tx as any).fecha || '';
-      const tDate = new Date(txDateStr);
-      if (isNaN(tDate.getTime())) return false;
-      if (tDate < twelveMonthsAgo || tDate > now) return false;
+      const txDateKey = getMovementDateKey(tx.fecha, tx.date);
+      const lowerDateKey = getFinancialDateKey(twelveMonthsAgo);
+      const todayDateKey = getFinancialDateKey(now);
+      if (!txDateKey || txDateKey < lowerDateKey || txDateKey > todayDateKey) return false;
 
       return isCategoryMatch(tx.category || (tx as any).categoria || '', budgetCategory);
     });
@@ -3487,10 +3465,7 @@ export default function App() {
     const totalSpend = matchingTxs.reduce((sum, tx) => sum + (tx.amount || (tx as any).monto || 0), 0);
     
     // Meses con actividad
-    const monthKeys = new Set(matchingTxs.map(tx => {
-      const d = new Date(tx.date || (tx as any).fecha || '');
-      return `${d.getFullYear()}-${d.getMonth()}`;
-    }));
+    const monthKeys = new Set(matchingTxs.map(tx => getMovementDateKey(tx.fecha, tx.date).slice(0, 7)));
 
     const monthsCount = Math.max(1, Math.min(12, monthKeys.size || 12));
     return Math.round(totalSpend / monthsCount);
@@ -3651,7 +3626,7 @@ export default function App() {
         tipo: txType === 'income' ? 'ingreso' : 'egreso',
         categoria: txCategory,
         descripcion: txDescription.trim() || (txType === 'income' ? 'Ingreso General' : 'Gasto General'),
-        fecha: new Date().toISOString().split('T')[0],
+        fecha: getFinancialDateKey(new Date()),
         fechaCreacion: new Date().toISOString(),
         accountId: targetAccountId,
         cuentaId: targetAccountId,
@@ -3736,7 +3711,7 @@ export default function App() {
       const defaultMinPayment = Math.ceil(parsedBalance * 0.05) || 50;
       const futureDate = new Date();
       futureDate.setDate(futureDate.getDate() + 30);
-      const defaultDueDate = newAccountDebtDueDate || futureDate.toISOString().split('T')[0];
+      const defaultDueDate = newAccountDebtDueDate || getFinancialDateKey(futureDate);
       const accountId = await createAccountWithOpening(db, currentUser.uid, encryptionKey, {
         nombre: newAccountName.trim(),
         alias: newAccountAlias.trim(),
@@ -3774,7 +3749,7 @@ export default function App() {
           tipo: (finalTipo === 'credito' && parsedBalance > 0) ? 'ingreso' : 'egreso',
           categoria: isCC ? 'Tarjeta de Crédito' : (isLoan ? 'Préstamos y Deudas' : 'Sueldo'),
           descripcion: isCC ? `Saldo inicial adeudado - ${newAccountName}` : (isLoan ? `Saldo pendiente inicial - ${newAccountName}` : `Saldo inicial - ${newAccountName}`),
-          fecha: isDebt ? newAccountDebtStartDate : new Date().toISOString().split('T')[0],
+          fecha: isDebt ? newAccountDebtStartDate : getFinancialDateKey(new Date()),
           fechaCreacion: new Date().toISOString(),
           amount: Math.abs(parsedBalance),
           type: (finalTipo === 'credito' && parsedBalance > 0) ? 'income' : 'expense',
@@ -3796,7 +3771,7 @@ export default function App() {
       setNewAccountIcon('wallet');
       setNewAccountSubtipo('disponible');
       setNewAccountType('credito');
-      setNewAccountDebtStartDate(new Date().toISOString().split('T')[0]);
+      setNewAccountDebtStartDate(getFinancialDateKey(new Date()));
       setShowNewAccountModal(false);
       setSelectedAccountId(accountId); // Autoseleccionar la cuenta creada
     } catch (err) {
@@ -3863,7 +3838,7 @@ export default function App() {
         tipo: actTxType === 'income' ? 'ingreso' : 'egreso',
         categoria: actTxCategory,
         descripcion: actTxDescription.trim() || (actTxType === 'income' ? 'Depósito / Abono' : 'Retiro / Cargo'),
-        fecha: new Date().toISOString().split('T')[0],
+        fecha: getFinancialDateKey(new Date()),
         fechaCreacion: new Date().toISOString(),
         accountId: selectedAccountId,
         cuentaId: selectedAccountId,
@@ -3929,7 +3904,7 @@ export default function App() {
       const now = new Date().toISOString();
       const request = {
         sourceId: selectedAccountId, targetId: transferTargetAccountId, amount: parsedAmount,
-        date: now.split('T')[0], dateISO: now, description: transferDescription.trim() || 'Traspaso de fondos',
+        date: getFinancialDateKey(now), dateISO: now, description: transferDescription.trim() || 'Traspaso de fondos',
         allowOverdraft: sourceAccount.tipo === 'credito' && sourceAccount.saldo < parsedAmount
       };
       transferOperationId = getPendingTransferOperationId(currentUser.uid, 'account');
@@ -4033,7 +4008,7 @@ export default function App() {
     setNewTxAccountId(tx.accountId || tx.cuentaId || (accounts[0]?.id || ''));
     setNewTxCategory(tx.category || 'Otros');
     setNewTxAmount(tx.amount ? tx.amount.toString() : '');
-    setNewTxDate(new Date().toISOString().split('T')[0]);
+    setNewTxDate(getFinancialDateKey(new Date()));
     setNewTxNotes(tx.description ? `Copia: ${tx.description}` : 'Copia de movimiento');
     setNewTxTags(tx.tags || []);
     setNewTxLocationName(tx.locationName || '');
@@ -4893,7 +4868,7 @@ export class TransactionForm {
     cuentaDestinoDeudaId: new FormControl(''),
     categoria: new FormControl('', { nonNullable: true, validators: [Validators.required] }),
     descripcion: new FormControl('', { nonNullable: true }),
-    fecha: new FormControl(new Date().toISOString().split('T')[0], { nonNullable: true, validators: [Validators.required] })
+    fecha: new FormControl(getFinancialDateKey(new Date()), { nonNullable: true, validators: [Validators.required] })
   });
 
   constructor() {
@@ -4968,7 +4943,7 @@ export class TransactionForm {
       cuentaDestinoDeudaId: '',
       categoria: '',
       descripcion: '',
-      fecha: new Date().toISOString().split('T')[0]
+      fecha: getFinancialDateKey(new Date())
     });
     this.tipoSelected.set('egreso');
     this.onTipoChange('egreso');
@@ -6279,16 +6254,12 @@ export class DashboardComponent {
 
                 {/* 6. MÓDULO: ESTADÍSTICAS */}
                 {activeModule === 'estadisticas' && (() => {
-                  const today = new Date();
-                  const currentYear = today.getFullYear();
-                  const currentMonth = today.getMonth() + 1;
+                  const currentMonthKey = getFinancialMonthKey(new Date());
 
-                  // 1. Filtrar transacciones del mes actual para estadísticas locales
-                  const currentMonthTxs = transactions.filter(t => {
-                    if (!t.date) return false;
-                    const d = new Date(t.date);
-                    return d.getFullYear() === currentYear && (d.getMonth() + 1) === currentMonth;
-                  });
+                  // 1. Filtrar transacciones del mes financiero actual
+                  const currentMonthTxs = transactions.filter(t =>
+                    getMovementDateKey(t.fecha, t.date).slice(0, 7) === currentMonthKey
+                  );
 
                   // 2. Cálculos para el Score de Salud Financiera
                   const summary = calculateFinancialSummary(accounts, dbDebts);
@@ -6545,18 +6516,18 @@ export class DashboardComponent {
                   const last12MonthsData: { label: string; value: number }[] = [];
                   const monthNames = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
                   let totalHistoricalExpenses = 0;
+                  const [financialYear, financialMonth] = getFinancialMonthKey(new Date()).split('-').map(Number);
 
                   for (let i = 11; i >= 0; i--) {
-                    const d = new Date(today.getFullYear(), today.getMonth() - i, 1);
-                    const y = d.getFullYear();
-                    const m = d.getMonth();
+                    const d = new Date(Date.UTC(financialYear, financialMonth - 1 - i, 1));
+                    const y = d.getUTCFullYear();
+                    const m = d.getUTCMonth();
                     const label = `${monthNames[m]} ${String(y).slice(-2)}`;
                     
-                    const txsInMonth = transactions.filter(t => {
-                      if (!t.date) return false;
-                      const txDate = new Date(t.date);
-                      return txDate.getFullYear() === y && txDate.getMonth() === m;
-                    });
+                    const monthKey = `${y}-${String(m + 1).padStart(2, '0')}`;
+                    const txsInMonth = transactions.filter(t =>
+                      getMovementDateKey(t.fecha, t.date).slice(0, 7) === monthKey
+                    );
                     
                     const monthlyExpenses = txsInMonth
                       .filter(isFinancialExpense)
@@ -7108,25 +7079,16 @@ export class DashboardComponent {
                         {(() => {
                           // 1. REPORTE COMPARATIVO ENTRE PERÍODOS
                           if (reportType === 'comparativo-periodos') {
-                            const now = new Date();
-                            const currentMonth = now.getMonth();
-                            const currentYear = now.getFullYear();
-                            const prevMonth = currentMonth === 0 ? 11 : currentMonth - 1;
-                            const prevYear = currentMonth === 0 ? currentYear - 1 : currentYear;
+                            const currentMonthKey = getFinancialMonthKey(new Date());
+                            const previousMonthKey = getFinancialMonthKeyAtOffset(new Date(), -1);
 
-                            const currentMonthTxs = transactions.filter(t => {
-                              const dStr = t.date || (t as any).fecha;
-                              if (!dStr) return false;
-                              const d = new Date(dStr);
-                              return !isNaN(d.getTime()) && d.getFullYear() === currentYear && d.getMonth() === currentMonth;
-                            });
+                            const currentMonthTxs = transactions.filter(t =>
+                              getMovementDateKey(t.fecha, t.date).slice(0, 7) === currentMonthKey
+                            );
 
-                            const prevMonthTxs = transactions.filter(t => {
-                              const dStr = t.date || (t as any).fecha;
-                              if (!dStr) return false;
-                              const d = new Date(dStr);
-                              return !isNaN(d.getTime()) && d.getFullYear() === prevYear && d.getMonth() === prevMonth;
-                            });
+                            const prevMonthTxs = transactions.filter(t =>
+                              getMovementDateKey(t.fecha, t.date).slice(0, 7) === previousMonthKey
+                            );
 
                             const incCurrent = currentMonthTxs.filter(isFinancialIncome).reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
                             const expCurrent = currentMonthTxs.filter(isFinancialExpense).reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
@@ -7248,8 +7210,7 @@ export class DashboardComponent {
                           // 4. REPORTE ANUAL CONSOLIDADO
                           if (reportType === 'reporte-anual') {
                             const months = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
-                            const now = new Date();
-                            const currentYear = now.getFullYear();
+                            const currentYear = Number(getFinancialMonthKey(new Date()).slice(0, 4));
 
                             return (
                               <div className="bg-slate-950/40 border border-white/5 rounded-xl overflow-hidden">
@@ -7261,12 +7222,10 @@ export class DashboardComponent {
                                 </div>
                                 <div className="divide-y divide-white/5 max-h-[260px] overflow-y-auto">
                                   {months.map((m, i) => {
-                                    const monthTxs = transactions.filter(t => {
-                                      const dStr = t.date || (t as any).fecha;
-                                      if (!dStr) return false;
-                                      const d = new Date(dStr);
-                                      return !isNaN(d.getTime()) && d.getFullYear() === currentYear && d.getMonth() === i;
-                                    });
+                                    const monthKey = `${currentYear}-${String(i + 1).padStart(2, '0')}`;
+                                    const monthTxs = transactions.filter(t =>
+                                      getMovementDateKey(t.fecha, t.date).slice(0, 7) === monthKey
+                                    );
                                     const inc = monthTxs.filter(isFinancialIncome).reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
                                     const exp = monthTxs.filter(isFinancialExpense).reduce((s, t) => s + (t.amount || (t as any).monto || 0), 0);
                                     const net = inc - exp;
@@ -7503,29 +7462,22 @@ export class DashboardComponent {
                       })();
                       const userName = currentUser?.displayName || currentUser?.email?.split('@')[0] || 'Diego';
 
-                      const thisMonth = now.getMonth();
-                      const thisYear = now.getFullYear();
+                      const currentMonthKey = getFinancialMonthKey(now);
+                      const previousMonthKey = getFinancialMonthKeyAtOffset(now, -1);
 
-                      const prevMonthIndex = thisMonth === 0 ? 11 : thisMonth - 1;
-                      const prevMonthYear = thisMonth === 0 ? thisYear - 1 : thisYear;
-
-                      // Transacciones mes actual
-                      const txsThisMonth = transactions.filter(t => {
-                        if (!t.date) return false;
-                        const d = new Date(t.date);
-                        return d.getFullYear() === thisYear && d.getMonth() === thisMonth;
-                      });
+                      // Transacciones del mes contable actual
+                      const txsThisMonth = transactions.filter(t =>
+                        getMovementDateKey(t.fecha, t.date).slice(0, 7) === currentMonthKey
+                      );
 
                       const ingresosMes = txsThisMonth.filter(isFinancialIncome).reduce((sum, t) => sum + t.amount, 0);
                       const gastosMes = txsThisMonth.filter(isFinancialExpense).reduce((sum, t) => sum + t.amount, 0);
                       const ahorroMes = ingresosMes - gastosMes;
 
                       // Transacciones mes anterior
-                      const txsPrevMonth = transactions.filter(t => {
-                        if (!t.date) return false;
-                        const d = new Date(t.date);
-                        return d.getFullYear() === prevMonthYear && d.getMonth() === prevMonthIndex;
-                      });
+                      const txsPrevMonth = transactions.filter(t =>
+                        getMovementDateKey(t.fecha, t.date).slice(0, 7) === previousMonthKey
+                      );
 
                       const ingresosPrev = txsPrevMonth.filter(isFinancialIncome).reduce((sum, t) => sum + t.amount, 0);
                       const gastosPrev = txsPrevMonth.filter(isFinancialExpense).reduce((sum, t) => sum + t.amount, 0);
@@ -7788,9 +7740,8 @@ export class DashboardComponent {
                       } else {
                         let daysInactive = 0;
                         if (transactions[0].date) {
-                          const lastDate = new Date(transactions[0].date);
-                          const diffMs = Math.abs(now.getTime() - lastDate.getTime());
-                          daysInactive = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+                          const lastDateKey = getMovementDateKey(transactions[0].fecha, transactions[0].date);
+                          daysInactive = Math.max(0, differenceInFinancialDays(lastDateKey, getFinancialDateKey(now)));
                         }
                         if (daysInactive >= 3) {
                           smartAlertsList.push({
@@ -8214,11 +8165,9 @@ export class DashboardComponent {
 
                             {/* 📂 Distribución de Categorías (Este Mes) */}
                             {(() => {
-                              const gastosMesTxs = transactions.filter(t => {
-                                if (!t.date || t.type !== 'expense') return false;
-                                const d = new Date(t.date);
-                                return d.getFullYear() === thisYear && d.getMonth() === thisMonth;
-                              });
+                              const gastosMesTxs = transactions.filter(t =>
+                                t.type === 'expense' && getMovementDateKey(t.fecha, t.date).slice(0, 7) === currentMonthKey
+                              );
 
                               const totalGastosMes = gastosMesTxs.reduce((sum, t) => sum + t.amount, 0);
 
@@ -8444,7 +8393,7 @@ export class DashboardComponent {
                                   return (
                                     <tr key={tx.id} className="border-b border-white/5 hover:bg-white/5 transition-all">
                                       <td className="py-3 font-mono text-[11px] text-slate-400">
-                                        {tx.date ? tx.date.split('T')[0] : 'Sin fecha'}
+                                        {getMovementDateKey(tx.fecha, tx.date) || 'Sin fecha'}
                                       </td>
                                       <td className="py-3 font-semibold text-white max-w-[180px] truncate">{tx.description}</td>
                                       <td className="py-3 text-slate-300">
@@ -8527,21 +8476,16 @@ export class DashboardComponent {
                             const isSelected = selectedAccountId === acc.id;
                             
                             // Obtener estadísticas de ingresos/egresos del mes para este cuenta
-                            const thisMonth = new Date().getMonth();
-                            const thisYear = new Date().getFullYear();
+                            const currentMonthKey = getFinancialMonthKey(new Date());
                             const accTxs = transactions.filter(t => (t as any).accountId === acc.id || (t as any).cuentaId === acc.id);
                             
-                            const monthIn = accTxs.filter(t => {
-                              if (!t.date) return false;
-                              const d = new Date(t.date);
-                              return isAccountIncome(t) && d.getFullYear() === thisYear && d.getMonth() === thisMonth;
-                            }).reduce((sum, t) => sum + t.amount, 0);
+                            const monthIn = accTxs.filter(t =>
+                              isAccountIncome(t) && getMovementDateKey(t.fecha, t.date).slice(0, 7) === currentMonthKey
+                            ).reduce((sum, t) => sum + t.amount, 0);
 
-                            const monthOut = accTxs.filter(t => {
-                              if (!t.date) return false;
-                              const d = new Date(t.date);
-                              return isAccountExpense(t) && d.getFullYear() === thisYear && d.getMonth() === thisMonth;
-                            }).reduce((sum, t) => sum + t.amount, 0);
+                            const monthOut = accTxs.filter(t =>
+                              isAccountExpense(t) && getMovementDateKey(t.fecha, t.date).slice(0, 7) === currentMonthKey
+                            ).reduce((sum, t) => sum + t.amount, 0);
 
                             const lastTx = accTxs.length > 0 ? accTxs[0] : null;
                             const cStyles = getAccountColorStyles(acc.color);
@@ -8721,18 +8665,22 @@ export class DashboardComponent {
                         const validAccTransactions = accTransactions.filter(t => (t as any).reconciliationStatus !== 'anulado');
 
                         // 1. Historial de Saldo en esta Cuenta (Hoy, Hace 30 Días, Hace 6 Meses)
-                        const now = new Date();
-                        const date30Ago = new Date();
-                        date30Ago.setDate(now.getDate() - 30);
-                        const date180Ago = new Date();
-                        date180Ago.setDate(now.getDate() - 180);
+                        const todayDateKey = getFinancialDateKey(new Date());
+                        const date30AgoKey = addFinancialDays(todayDateKey, -30);
+                        const date180AgoKey = addFinancialDays(todayDateKey, -180);
 
-                        const txs30Days = validAccTransactions.filter(t => t.date && new Date(t.date) >= date30Ago);
+                        const txs30Days = validAccTransactions.filter(t => {
+                          const txDateKey = getMovementDateKey(t.fecha, t.date);
+                          return txDateKey >= date30AgoKey && txDateKey <= todayDateKey;
+                        });
                         const accountType = selectedAcc.tipo === 'deuda' ? 'deuda' : 'credito';
                         const net30Days = txs30Days.reduce((sum, t) => sum + accountBalanceDelta(t, accountType), 0);
                         const saldo30Ago = selectedAcc.saldo - net30Days;
 
-                        const txs180Days = validAccTransactions.filter(t => t.date && new Date(t.date) >= date180Ago);
+                        const txs180Days = validAccTransactions.filter(t => {
+                          const txDateKey = getMovementDateKey(t.fecha, t.date);
+                          return txDateKey >= date180AgoKey && txDateKey <= todayDateKey;
+                        });
                         const net180Days = txs180Days.reduce((sum, t) => sum + accountBalanceDelta(t, accountType), 0);
                         const saldo180Ago = selectedAcc.saldo - net180Days;
 
@@ -8744,19 +8692,17 @@ export class DashboardComponent {
 
                         // 3. Puntos para Balance Diario (últimos 14 días)
                         const dailyPoints = Array.from({ length: 14 }).map((_, idx) => {
-                          const d = new Date();
-                          d.setDate(d.getDate() - (13 - idx));
-                          const dateStr = d.toISOString().split('T')[0];
-                          const dayNum = d.getDate();
-                          const monthShort = d.toLocaleDateString('es-ES', { month: 'short' });
+                          const dateStr = addFinancialDays(todayDateKey, idx - 13);
+                          const [year, month, day] = dateStr.split('-').map(Number);
+                          const monthShort = new Date(Date.UTC(year, month - 1, day, 12)).toLocaleDateString('es-CO', { month: 'short', timeZone: 'UTC' });
                           
-                          const txsAfter = validAccTransactions.filter(t => t.date && new Date(t.date) > d);
+                          const txsAfter = validAccTransactions.filter(t => getMovementDateKey(t.fecha, t.date) > dateStr);
                           const netAfter = txsAfter.reduce((sum, t) => sum + accountBalanceDelta(t, accountType), 0);
                           const dayBalance = selectedAcc.saldo - netAfter;
 
                           return {
                             dateStr,
-                            label: `${dayNum} ${monthShort}`,
+                            label: `${day} ${monthShort}`,
                             balance: Math.max(0, dayBalance)
                           };
                         });
@@ -9140,7 +9086,7 @@ export class DashboardComponent {
                                             {tx.description || tx.category}
                                           </span>
                                           <span className="text-[9px] text-slate-400 font-mono mt-0.5">
-                                            {tx.date ? tx.date.split('T')[0] : 'Sin fecha'} • {tx.category}
+                                            {getMovementDateKey(tx.fecha, tx.date) || 'Sin fecha'} • {tx.category}
                                           </span>
                                         </div>
 
@@ -9250,7 +9196,7 @@ export class DashboardComponent {
                             {dbAutomaticDebits.map((debit) => {
                               const acc = accounts.find(a => a.id === debit.accountId);
                               const hasInsufficientFunds = debit.active && acc && acc.saldo < debit.amount;
-                              const isExecutedThisMonth = debit.lastExecutedDate === new Date().toISOString().slice(0, 7);
+                              const isExecutedThisMonth = debit.lastExecutedDate === getFinancialMonthKey(new Date());
 
                               return (
                                 <div
@@ -9595,7 +9541,7 @@ export class DashboardComponent {
                     {/* LÓGICA DE PROCESAMIENTO Y FILTRADO */}
                     {(() => {
                       const matched = transactions.filter(t => {
-                        const tDateOnly = t.date ? t.date.split('T')[0] : '';
+                        const tDateOnly = getMovementDateKey(t.fecha, t.date);
                         if (queryStartDate && (!tDateOnly || tDateOnly < queryStartDate)) return false;
                         if (queryEndDate && (!tDateOnly || tDateOnly > queryEndDate)) return false;
                         if (queryAccountId !== 'ALL') {
@@ -9672,16 +9618,14 @@ export class DashboardComponent {
                                   {(() => {
                                     // Agrupar movimientos por fecha relativa
                                     const grouped = matched.reduce((acc, tx) => {
-                                      const dStr = tx.date ? tx.date.split('T')[0] : 'Sin fecha';
+                                      const dStr = getMovementDateKey(tx.fecha, tx.date) || 'Sin fecha';
                                       if (!acc[dStr]) acc[dStr] = [];
                                       acc[dStr].push(tx);
                                       return acc;
                                     }, {} as Record<string, Transaction[]>);
 
-                                    const todayStr = new Date().toISOString().split('T')[0];
-                                    const yesterdayObj = new Date();
-                                    yesterdayObj.setDate(yesterdayObj.getDate() - 1);
-                                    const yesterdayStr = yesterdayObj.toISOString().split('T')[0];
+                                    const todayStr = getFinancialDateKey(new Date());
+                                    const yesterdayStr = addFinancialDays(todayStr, -1);
 
                                     return Object.entries(grouped)
                                       .sort(([a], [b]) => b.localeCompare(a))
@@ -9885,7 +9829,7 @@ export class DashboardComponent {
                                         return (
                                           <tr key={tx.id} className="hover:bg-white/5 transition-colors">
                                             <td className="py-3 px-4 font-mono text-[11px] text-slate-300 whitespace-nowrap">
-                                              {tx.date ? tx.date.split('T')[0] : '-'}
+                                              {getMovementDateKey(tx.fecha, tx.date) || '-'}
                                             </td>
                                             <td className="py-3 px-4 whitespace-nowrap">
                                               <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-white/5 border border-white/10 text-[11px] text-white">
@@ -10426,12 +10370,11 @@ export class DashboardComponent {
                   const remainingBudget = totalBudgeted - totalSpentBudgets;
 
                   const now = new Date();
+                  const currentMonthKey = getFinancialMonthKey(now);
                   const totalIncomeMonth = transactions
-                    .filter(t => {
-                      if (!isFinancialIncome(t)) return false;
-                      const d = new Date(t.date || (t as any).fecha || '');
-                      return !isNaN(d.getTime()) && d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
-                    })
+                    .filter(t =>
+                      isFinancialIncome(t) && getMovementDateKey(t.fecha, t.date).slice(0, 7) === currentMonthKey
+                    )
                     .reduce((sum, t) => sum + (t.amount || 0), 0);
                   const baseIncome = totalIncomeMonth > 0
                     ? totalIncomeMonth
