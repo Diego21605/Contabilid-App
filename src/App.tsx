@@ -153,6 +153,7 @@ import {
   secureSetDoc, 
   secureUpdateDoc 
 } from './security';
+import KeyEnvelopeSetup from './security/KeyEnvelopeSetup';
 import { Chart as ChartJS, registerables } from 'chart.js';
 
 ChartJS.register(...registerables);
@@ -460,13 +461,6 @@ export default function App() {
     { id: 'log-3', date: '2026-07-27 09:12', ip: '186.84.21.90', location: 'Bogotá, CO', device: 'Safari Mobile (iOS)', status: 'Exitoso' },
     { id: 'log-4', date: '2026-07-22 14:05', ip: '45.12.98.11', location: 'Caracas, VE', device: 'Desconocido', status: 'Bloqueado' }
   ]);
-
-  // 3. Rotación de Clave Maestra
-  const [isRotateKeyModalOpen, setIsRotateKeyModalOpen] = useState(false);
-  const [currentMasterKeyInput, setCurrentMasterKeyInput] = useState('');
-  const [newMasterKeyInput, setNewMasterKeyInput] = useState('');
-  const [confirmMasterKeyInput, setConfirmMasterKeyInput] = useState('');
-  const [keyRotationLoading, setKeyRotationLoading] = useState(false);
 
   // 4. Verificación periódica de respaldos
   const [backupHealth, setBackupHealth] = useState({
@@ -11242,24 +11236,16 @@ export class DashboardComponent {
 
                     {configActiveTab === 'seguridad' && (
                       <div className="flex flex-col gap-6">
-                        <div className="bg-white/5 border border-white/10 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                          <div className="flex items-center gap-3">
-                            <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
-                              <Key className="w-5 h-5" />
-                            </div>
-                            <div>
-                              <div className="text-xs font-bold text-white">Cifrado Extremo a Extremo (E2EE) Activo</div>
-                              <div className="text-[11px] text-slate-400">Tus registros en Firestore están protegidos con llave criptográfica AES-GCM.</div>
-                            </div>
+                        <div className="bg-white/5 border border-white/10 rounded-2xl p-5 flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
+                            <Key className="w-5 h-5" />
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => setIsRotateKeyModalOpen(true)}
-                            className="bg-white/5 hover:bg-white/10 text-white border border-white/10 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
-                          >
-                            Rotar Clave Maestra
-                          </button>
+                          <div>
+                            <div className="text-xs font-bold text-white">Cifrado actual de los registros</div>
+                            <div className="text-[11px] text-slate-400">El login sigue usando el mecanismo existente. La clave v2 no se activa hasta terminar y validar la migración.</div>
+                          </div>
                         </div>
+                        <KeyEnvelopeSetup uid={currentUser.uid} />
 
                         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                           <div className="bg-white/5 border border-white/10 rounded-2xl p-5 flex flex-col gap-3">
@@ -12491,63 +12477,6 @@ export class DashboardComponent {
                 )}
               </div>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Rotar Clave Maestra */}
-      {isRotateKeyModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl flex flex-col gap-4">
-            <div className="flex items-center justify-between border-b border-white/10 pb-3">
-              <h3 className="text-sm font-black text-white uppercase">Rotar Clave Maestra E2EE</h3>
-              <button type="button" onClick={() => setIsRotateKeyModalOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <input
-              type="password"
-              value={currentMasterKeyInput}
-              onChange={(e) => setCurrentMasterKeyInput(e.target.value)}
-              placeholder="Clave actual"
-              className="w-full bg-slate-950/60 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
-            />
-            <input
-              type="password"
-              value={newMasterKeyInput}
-              onChange={(e) => setNewMasterKeyInput(e.target.value)}
-              placeholder="Nueva clave"
-              className="w-full bg-slate-950/60 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
-            />
-            <input
-              type="password"
-              value={confirmMasterKeyInput}
-              onChange={(e) => setConfirmMasterKeyInput(e.target.value)}
-              placeholder="Confirmar nueva clave"
-              className="w-full bg-slate-950/60 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
-            />
-            <button
-              type="button"
-              disabled={keyRotationLoading}
-              onClick={() => {
-                if (!newMasterKeyInput || newMasterKeyInput !== confirmMasterKeyInput) {
-                  toast.error('Las claves no coinciden.');
-                  return;
-                }
-                setKeyRotationLoading(true);
-                setTimeout(() => {
-                  setKeyRotationLoading(false);
-                  setCurrentMasterKeyInput('');
-                  setNewMasterKeyInput('');
-                  setConfirmMasterKeyInput('');
-                  setIsRotateKeyModalOpen(false);
-                  toast.success('Clave maestra verificada y rotada.');
-                }, 600);
-              }}
-              className="w-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
-            >
-              {keyRotationLoading ? 'Procesando...' : 'Actualizar Clave'}
-            </button>
           </div>
         </div>
       )}
