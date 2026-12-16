@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { CheckCircle2, Key, Loader2, X } from 'lucide-react';
 import { toast } from 'react-hot-toast';
