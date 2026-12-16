@@ -161,7 +161,6 @@ export async function scanLegacyDocuments(
     report.collections[collectionName] = counts;
   }
 
-  if (report.failed > 0) report.complete = false;
   return report;
 }
 
