@@ -6,7 +6,7 @@ import { mutateMovement, recordAccountMovement } from './application/movementLif
 import { executeAutomaticDebit, payDebt, updateLinkedDebt } from './application/financialOperations';
 import { createAccountWithOpening, migrateTrackedOpeningMovements, previewBalance, applyBalancePreview } from './application/recalculateBalance';
 import { nextStatus, statusOf } from './domain/movementLifecycle';
-import { addFinancialDays, dateOnlyToUtcIso, getFinancialDateKey, getFinancialMonthKey, getMovementDateKey, normalizeUtcTimestamp } from './domain/financialDate';
+import { addFinancialDays, dateOnlyToUtcIso, getFinancialDateKey, getFinancialMonthKey, getFinancialMonthKeyAtOffset, getFinancialWeekStartKey, getMovementDateKey, normalizeUtcTimestamp } from './domain/financialDate';
 import { accountBalanceDelta, isAccountExpense, isAccountIncome, isFinancialExpense, isFinancialIncome, isInternalTransfer, isOpeningMovement, sumFinancialExpense, sumFinancialIncome } from './domain/financialActivity';
 import jsPDF from 'jspdf';
 import {
@@ -1500,29 +1500,22 @@ export default function App() {
   const smartCategoryInsights = React.useMemo(() => {
     if (transactions.length === 0) return [];
 
-    const now = new Date();
-    const currentYear = now.getFullYear();
-    const currentMonth = now.getMonth() + 1;
-
-    const prevMonthDate = new Date(currentYear, now.getMonth() - 1, 1);
-    const prevYear = prevMonthDate.getFullYear();
-    const prevMonth = prevMonthDate.getMonth() + 1;
+    const currentMonthKey = getFinancialMonthKey(new Date());
+    const prevMonthKey = getFinancialMonthKeyAtOffset(new Date(), -1);
 
     const currentTotals: Record<string, number> = {};
     const prevTotals: Record<string, number> = {};
 
     transactions.forEach((tx) => {
-      if (!tx.date || tx.type === 'transfer' || tx.tipo === 'transferencia') return;
+      if (tx.type === 'transfer' || tx.tipo === 'transferencia') return;
 
-      const d = new Date(tx.date);
-      const txYear = d.getFullYear();
-      const txMonth = d.getMonth() + 1;
+      const txMonthKey = getMovementDateKey(tx.fecha, tx.date).slice(0, 7);
       const cat = tx.category || tx.categoria || 'Otros';
       const amount = Number(tx.amount || tx.monto) || 0;
 
-      if (txYear === currentYear && txMonth === currentMonth) {
+      if (txMonthKey === currentMonthKey) {
         currentTotals[cat] = (currentTotals[cat] || 0) + amount;
-      } else if (txYear === prevYear && txMonth === prevMonth) {
+      } else if (txMonthKey === prevMonthKey) {
         prevTotals[cat] = (prevTotals[cat] || 0) + amount;
       }
     });
@@ -1644,17 +1637,12 @@ export default function App() {
     if (activeModule !== 'dashboard' || !currentUser || transactions.length === 0) return;
 
     // Filtrar transacciones del mes actual (Julio 2026 en nuestro simulador / entorno)
-    const today = new Date();
-    const currentYear = today.getFullYear();
-    const currentMonth = today.getMonth() + 1;
+    const currentMonthKey = getFinancialMonthKey(new Date());
 
-    // Calcular flujos del mes actual
-    const currentMonthTxs = transactions.filter(t => {
-      if (!t.date) return false;
-      const d = new Date(t.date);
-      // Validar si la fecha es de este mes
-      return d.getFullYear() === currentYear && (d.getMonth() + 1) === currentMonth;
-    });
+    // Calcular flujos del mes financiero actual
+    const currentMonthTxs = transactions.filter(t =>
+      getMovementDateKey(t.fecha, t.date).slice(0, 7) === currentMonthKey
+    );
 
     const barIncome = currentMonthTxs
       .filter(isFinancialIncome)
@@ -3411,16 +3399,14 @@ export default function App() {
 
   const getMonthlySpendForCategory = (budgetCategory: string) => {
     const now = new Date();
-    const currentYear = now.getFullYear();
-    const currentMonth = now.getMonth(); // 0-11
-    const yearMonthPrefix = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}`;
+    const yearMonthPrefix = getFinancialMonthKey(now);
 
     return transactions
       .filter(tx => {
         const isExpense = isFinancialExpense(tx);
         if (!isExpense) return false;
 
-        const txDateStr = tx.date || (tx as any).fecha || '';
+        const txDateStr = getMovementDateKey(tx.fecha, tx.date);
         const isCurrentMonth = txDateStr.startsWith(yearMonthPrefix);
         if (!isCurrentMonth) return false;
 
@@ -3457,10 +3443,10 @@ export default function App() {
         const isExpense = isFinancialExpense(tx);
         if (!isExpense) return false;
 
-        const txDateStr = tx.date || (tx as any).fecha || '';
-        const tDate = new Date(txDateStr);
-        if (isNaN(tDate.getTime())) return false;
-        if (tDate < startDate || tDate > now) return false;
+        const txDateKey = getMovementDateKey(tx.fecha, tx.date);
+        const startDateKey = getFinancialDateKey(startDate);
+        const todayDateKey = getFinancialDateKey(now);
+        if (!txDateKey || txDateKey < startDateKey || txDateKey > todayDateKey) return false;
 
         return isCategoryMatch(tx.category || (tx as any).categoria || '', budgetCategory);
       })
@@ -3477,10 +3463,10 @@ export default function App() {
       const isExpense = isFinancialExpense(tx);
       if (!isExpense) return false;
 
-      const txDateStr = tx.date || (tx as any).fecha || '';
-      const tDate = new Date(txDateStr);
-      if (isNaN(tDate.getTime())) return false;
-      if (tDate < twelveMonthsAgo || tDate > now) return false;
+      const txDateKey = getMovementDateKey(tx.fecha, tx.date);
+      const lowerDateKey = getFinancialDateKey(twelveMonthsAgo);
+      const todayDateKey = getFinancialDateKey(now);
+      if (!txDateKey || txDateKey < lowerDateKey || txDateKey > todayDateKey) return false;
 
       return isCategoryMatch(tx.category || (tx as any).categoria || '', budgetCategory);
     });
@@ -3488,10 +3474,7 @@ export default function App() {
     const totalSpend = matchingTxs.reduce((sum, tx) => sum + (tx.amount || (tx as any).monto || 0), 0);
     
     // Meses con actividad
-    const monthKeys = new Set(matchingTxs.map(tx => {
-      const d = new Date(tx.date || (tx as any).fecha || '');
-      return `${d.getFullYear()}-${d.getMonth()}`;
-    }));
+    const monthKeys = new Set(matchingTxs.map(tx => getMovementDateKey(tx.fecha, tx.date).slice(0, 7)));
 
     const monthsCount = Math.max(1, Math.min(12, monthKeys.size || 12));
     return Math.round(totalSpend / monthsCount);
@@ -6280,16 +6263,12 @@ export class DashboardComponent {
 
                 {/* 6. MÓDULO: ESTADÍSTICAS */}
                 {activeModule === 'estadisticas' && (() => {
-                  const today = new Date();
-                  const currentYear = today.getFullYear();
-                  const currentMonth = today.getMonth() + 1;
+                  const currentMonthKey = getFinancialMonthKey(new Date());
 
-                  // 1. Filtrar transacciones del mes actual para estadísticas locales
-                  const currentMonthTxs = transactions.filter(t => {
-                    if (!t.date) return false;
-                    const d = new Date(t.date);
-                    return d.getFullYear() === currentYear && (d.getMonth() + 1) === currentMonth;
-                  });
+                  // 1. Filtrar transacciones del mes financiero actual
+                  const currentMonthTxs = transactions.filter(t =>
+                    getMovementDateKey(t.fecha, t.date).slice(0, 7) === currentMonthKey
+                  );
 
                   // 2. Cálculos para el Score de Salud Financiera
                   const summary = calculateFinancialSummary(accounts, dbDebts);
