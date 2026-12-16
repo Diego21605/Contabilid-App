@@ -6,7 +6,7 @@ import { mutateMovement, recordAccountMovement } from './application/movementLif
 import { executeAutomaticDebit, payDebt, updateLinkedDebt } from './application/financialOperations';
 import { createAccountWithOpening, migrateTrackedOpeningMovements, previewBalance, applyBalancePreview } from './application/recalculateBalance';
 import { nextStatus, statusOf } from './domain/movementLifecycle';
-import { addFinancialDays, dateOnlyToUtcIso, differenceInFinancialDays, getFinancialDateKey, getFinancialMonthKey, getFinancialMonthKeyAtOffset, getFinancialWeekStartKey, getMovementDateKey, normalizeUtcTimestamp } from './domain/financialDate';
+import { addFinancialDays, differenceInFinancialDays, getFinancialDateKey, getFinancialMonthKey, getFinancialMonthKeyAtOffset, getFinancialWeekStartKey, getMovementDateKey, normalizeUtcTimestamp } from './domain/financialDate';
 import { accountBalanceDelta, isAccountExpense, isAccountIncome, isFinancialExpense, isFinancialIncome, isInternalTransfer, isOpeningMovement, sumFinancialExpense, sumFinancialIncome } from './domain/financialActivity';
 import jsPDF from 'jspdf';
 import {
@@ -4105,7 +4105,7 @@ export default function App() {
     let transferOperationId: string | null = null;
     let transferCommitted = false;
     try {
-      const todayISO = dateOnlyToUtcIso(newTxDate);
+      const todayISO = new Date(newTxDate).toISOString();
       const desc = newTxNotes.trim();
 
       // Preparar metadatos avanzados
