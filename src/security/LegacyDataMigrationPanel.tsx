@@ -91,7 +91,7 @@ export default function LegacyDataMigrationPanel({ db, uid, encryptionKey }: Leg
       {migrationReport && (
         <p role="status" className="text-xs text-slate-300">
           Migrados: {migrationReport.migrated}; errores: {migrationReport.failed}.
-          {migrationReport.complete ? ' Escaneo completado.' : ' Lote limitado; vuelve a ejecutar para continuar.'}
+          {migrationReport.complete ? ' Escaneo completado.' : ' Quedaron registros pendientes; vuelve a ejecutar para continuar.'}
           {numberOf(scanReport!, 'mixedOrInvalid') > 0 ? ' Los registros mixtos o inválidos se conservaron sin cambios.' : ''}
         </p>
       )}
