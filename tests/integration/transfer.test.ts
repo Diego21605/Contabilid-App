@@ -61,7 +61,10 @@ test('encrypted transfer conserves assets and replay is idempotent', async () =>
       assert.equal(d.data().amount, undefined);
       assert.equal((await decryptDoc(d.data(), f.key)).transferId, 'op-1');
     }
-    await assert.rejects(transferFunds(f.db, f.uid, f.key, f.request('op-1', 100)));
+    await assert.rejects(
+      transferFunds(f.db, f.uid, f.key, f.request('op-1', 100)),
+      (error: unknown) => (error as { code?: string }).code === 'transfer-operation-conflict'
+    );
   } finally { await f.close(); }
 });
 

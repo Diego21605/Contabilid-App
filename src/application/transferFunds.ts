@@ -4,6 +4,15 @@ import { ledgerCountPatch } from './movementLifecycle';
 import { moneyCents, signedImpact } from '../domain/movementLifecycle';
 import { planTransfer, type TransferAccount, type AccountPatch } from '../domain/transfer';
 
+export class TransferOperationConflictError extends Error {
+  readonly code = 'transfer-operation-conflict';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'TransferOperationConflictError';
+  }
+}
+
 export interface TransferRequest {
   sourceId: string;
   targetId: string;
@@ -40,12 +49,12 @@ export async function transferFunds(db: Firestore, uid: string, key: CryptoKey |
     const deleted = await transaction.get(doc(db, 'usuarios', uid, 'historial_movimientos', 'deleted-transfer-' + operationId));
     if (deleted.exists()) throw new Error('La transferencia ya fue eliminada; utiliza una nueva operación.');
     if (outSnap.exists() || inSnap.exists()) {
-      if (!outSnap.exists() || !inSnap.exists()) throw new Error('Transferencia previa incompleta; requiere conciliacion.');
+      if (!outSnap.exists() || !inSnap.exists()) throw new TransferOperationConflictError('Transferencia previa incompleta; requiere conciliacion.');
       const [out, incoming] = await Promise.all([decryptDoc(outSnap.data(), key), decryptDoc(inSnap.data(), key)]);
       if (out.transferId !== operationId || incoming.transferId !== operationId ||
           out.accountId !== request.sourceId || incoming.accountId !== request.targetId ||
           out.amount !== request.amount || incoming.amount !== request.amount ||
-          out.fecha !== request.date || incoming.fecha !== request.date) throw new Error('Identificador de transferencia ya utilizado.');
+          out.fecha !== request.date || incoming.fecha !== request.date) throw new TransferOperationConflictError('Identificador de transferencia ya utilizado.');
       return;
     }
     if (!sourceSnap.exists() || !targetSnap.exists()) throw new Error('Cuentas no encontradas.');

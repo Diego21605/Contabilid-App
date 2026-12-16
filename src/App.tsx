@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { transferFunds } from './application/transferFunds';
+import { clearPendingTransferOperationId, getPendingTransferOperationId, isAmbiguousTransferError } from './application/transferOperation';
 import { mutateMovement, recordAccountMovement } from './application/movementLifecycle';
 import { executeAutomaticDebit, payDebt, updateLinkedDebt } from './application/financialOperations';
 import { createAccountWithOpening, migrateTrackedOpeningMovements, previewBalance, applyBalancePreview } from './application/recalculateBalance';
@@ -3827,6 +3828,8 @@ export default function App() {
     }
 
     setTransferLoading(true);
+    let transferOperationId: string | null = null;
+    let transferCommitted = false;
     try {
       const sourceAccount = accounts.find(a => a.id === selectedAccountId);
       const targetAccount = accounts.find(a => a.id === transferTargetAccountId);
@@ -3843,20 +3846,35 @@ export default function App() {
       }
 
       const now = new Date().toISOString();
-      await transferFunds(db, currentUser.uid, encryptionKey, {
+      const request = {
         sourceId: selectedAccountId, targetId: transferTargetAccountId, amount: parsedAmount,
         date: now.split('T')[0], dateISO: now, description: transferDescription.trim() || 'Traspaso de fondos',
         allowOverdraft: sourceAccount.tipo === 'credito' && sourceAccount.saldo < parsedAmount
+      };
+      transferOperationId = getPendingTransferOperationId(currentUser.uid, 'account');
+      await transferFunds(db, currentUser.uid, encryptionKey, {
+        ...request,
+        operationId: transferOperationId
       });
+      transferCommitted = true;
 
       // Limpiar campos
       setTransferAmount('');
       setTransferTargetAccountId('');
       setTransferDescription('');
       toast.success('Transferencia realizada con éxito.');
+      if (transferCommitted) clearPendingTransferOperationId(currentUser.uid, 'account');
+      transferOperationId = null;
     } catch (err) {
+      if (transferOperationId && (transferCommitted || !isAmbiguousTransferError(err))) {
+        clearPendingTransferOperationId(currentUser.uid, 'account');
+      }
       console.error("Error running account transfer:", err);
-      handleFirestoreError(err, OperationType.WRITE, `usuarios/${currentUser.uid}/movimientos`);
+      if (isAmbiguousTransferError(err)) {
+        toast.error('No se confirmó el resultado. Reintenta esta misma transferencia antes de iniciar otra.');
+      } else {
+        handleFirestoreError(err, OperationType.WRITE, `usuarios/${currentUser.uid}/movimientos`);
+      }
     } finally {
       setTransferLoading(false);
     }
@@ -4028,6 +4046,8 @@ export default function App() {
     }
 
     setNewTxLoading(true);
+    let transferOperationId: string | null = null;
+    let transferCommitted = false;
     try {
       const todayISO = new Date(newTxDate).toISOString();
       const desc = newTxNotes.trim();
@@ -4073,12 +4093,18 @@ export default function App() {
           }
         }
 
-        await transferFunds(db, currentUser.uid, encryptionKey, {
+        const transferRequest = {
           sourceId: newTxAccountId, targetId: newTxTargetAccountId, amount: parsedAmount,
           date: newTxDate, dateISO: todayISO, description: desc || 'Traspaso de fondos',
           allowOverdraft: sourceAccount.tipo === 'credito' && sourceAccount.saldo < parsedAmount,
           metadata: { ...advancedMeta, attachment: newTxAttachment || '', adjunto: newTxAttachment || '', attachmentName: newTxAttachmentName || '' }
+        };
+        transferOperationId = getPendingTransferOperationId(currentUser.uid, 'movement');
+        await transferFunds(db, currentUser.uid, encryptionKey, {
+          ...transferRequest,
+          operationId: transferOperationId
         });
+        transferCommitted = true;
 
       } else {
         // Ingreso o Gasto
@@ -4131,9 +4157,16 @@ export default function App() {
       handleResetTxForm();
       setShowNewTxModal(false);
       toast.success('Movimiento registrado con éxito.');
+      if (transferCommitted) clearPendingTransferOperationId(currentUser.uid, 'movement');
+      transferOperationId = null;
     } catch (err) {
+      if (transferOperationId && (transferCommitted || !isAmbiguousTransferError(err))) {
+        clearPendingTransferOperationId(currentUser.uid, 'movement');
+      }
       console.error("Error al registrar movimiento:", err);
-      toast.error(err instanceof Error ? err.message : 'No fue posible registrar el movimiento.');
+      toast.error(isAmbiguousTransferError(err)
+        ? 'No se confirmó el resultado. Reintenta esta misma transferencia antes de iniciar otra.'
+        : err instanceof Error ? err.message : 'No fue posible registrar el movimiento.');
     } finally {
       setNewTxLoading(false);
     }
