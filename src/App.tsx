@@ -140,7 +140,8 @@ import {
   updateDoc as firestoreUpdateDoc,
   where,
   getDocs,
-  getDocsFromServer
+  getDocsFromServer,
+  writeBatch
 } from 'firebase/firestore';
 import { auth, db, OperationType, handleFirestoreError } from './firebase';
 import { 
@@ -154,6 +155,7 @@ import {
   secureSetDoc, 
   secureUpdateDoc 
 } from './security';
+import { BACKUP_COLLECTIONS, decryptBackup, encryptBackup, type UserBackupPayload } from './application/backupEncryption';
 import KeyEnvelopeSetup from './security/KeyEnvelopeSetup';
 import LegacyDataMigrationPanel from './security/LegacyDataMigrationPanel';
 import { Chart as ChartJS, registerables } from 'chart.js';
@@ -516,7 +518,11 @@ export default function App() {
   // 9. Centro de restauración de copias de seguridad
   const [isRestoreCenterOpen, setIsRestoreCenterOpen] = useState(false);
   const [restoreFileJSON, setRestoreFileJSON] = useState<string | null>(null);
+  const [restorePassword, setRestorePassword] = useState('');
+  const [restoreBackupPreview, setRestoreBackupPreview] = useState<UserBackupPayload | null>(null);
   const [restoreLoading, setRestoreLoading] = useState(false);
+  const [backupExportPassword, setBackupExportPassword] = useState('');
+  const [backupExportPasswordConfirm, setBackupExportPasswordConfirm] = useState('');
 
   // Estado para el módulo OCR inteligente
   const [ocrFile, setOcrFile] = useState<File | null>(null);
@@ -1230,7 +1236,130 @@ export default function App() {
     }
   };
 
-  // Exportar respaldo completo JSON
+  const handleExportEncryptedBackup = async () => {
+    if (!currentUser || !encryptionKey) {
+      toast.error('Inicia sesión para crear un respaldo.');
+      return;
+    }
+    if (backupExportPassword.length < 12) {
+      toast.error('La contraseña debe tener al menos 12 caracteres.');
+      return;
+    }
+    if (backupExportPassword !== backupExportPasswordConfirm) {
+      toast.error('Las contraseñas no coinciden.');
+      return;
+    }
+
+    try {
+      const entries = await Promise.all(BACKUP_COLLECTIONS.map(async (collectionName) => {
+        const snapshot = await getDocsFromServer(collection(db, 'usuarios', currentUser.uid, collectionName));
+        const documents = await Promise.all(snapshot.docs.map(async (snapshotDoc) => {
+          const data = await decryptDoc(snapshotDoc.data(), encryptionKey);
+          const cleanData = { ...data };
+          delete cleanData.id;
+          return { id: snapshotDoc.id, data: cleanData };
+        }));
+        return [collectionName, documents] as const;
+      }));
+      const collections = Object.fromEntries(entries) as UserBackupPayload['collections'];
+      const preferencesSnapshot = await getDocFromServer(doc(db, 'usuarios', currentUser.uid, 'configuracion', 'preferencias'));
+      let preferences: UserBackupPayload['preferences'] = null;
+      if (preferencesSnapshot.exists()) {
+        const data = await decryptDoc(preferencesSnapshot.data(), encryptionKey);
+        const cleanData = { ...data };
+        delete cleanData.id;
+        preferences = { id: 'preferencias', data: cleanData };
+      }
+
+      const payload: UserBackupPayload = {
+        schemaVersion: 1,
+        uid: currentUser.uid,
+        exportedAt: new Date().toISOString(),
+        collections,
+        preferences
+      };
+      const encryptedBackup = await encryptBackup(payload, backupExportPassword);
+      const blob = new Blob([JSON.stringify(encryptedBackup)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'contabilid_app_respaldo_cifrado_' + new Date().toISOString().slice(0, 10) + '.json';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setBackupExportPassword('');
+      setBackupExportPasswordConfirm('');
+      toast.success('Respaldo cifrado descargado. Conserva la contraseña: no se guarda en la aplicación.');
+    } catch (error) {
+      console.error('No se pudo crear el respaldo cifrado:', error);
+      toast.error(error instanceof Error ? error.message : 'No se pudo crear el respaldo cifrado.');
+    }
+  };
+
+  const handleVerifyBackup = async () => {
+    if (!restoreFileJSON || !currentUser) return;
+    setRestoreLoading(true);
+    setRestoreBackupPreview(null);
+    try {
+      const envelope: unknown = JSON.parse(restoreFileJSON);
+      const payload = await decryptBackup(envelope, restorePassword);
+      if (payload.uid !== currentUser.uid) {
+        throw new Error('Este respaldo pertenece a otra cuenta.');
+      }
+      setRestoreBackupPreview(payload);
+      toast.success('Respaldo descifrado y validado. Revisa el resumen antes de restaurar.');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'No se pudo validar el respaldo.');
+    } finally {
+      setRestoreLoading(false);
+    }
+  };
+
+  const handleRestoreBackup = async () => {
+    if (!restoreBackupPreview || !currentUser || !encryptionKey) return;
+    setRestoreLoading(true);
+    let restoredCount = 0;
+    try {
+      for (const collectionName of BACKUP_COLLECTIONS) {
+        const records = restoreBackupPreview.collections[collectionName];
+        for (let offset = 0; offset < records.length; offset += 400) {
+          const batch = writeBatch(db);
+          const chunk = records.slice(offset, offset + 400);
+          for (const record of chunk) {
+            const data = { ...record.data };
+            delete data.id;
+            const encryptedData = await encryptDoc(data, encryptionKey);
+            batch.set(doc(db, 'usuarios', currentUser.uid, collectionName, record.id), encryptedData);
+          }
+          await batch.commit();
+          restoredCount += chunk.length;
+        }
+      }
+
+      if (restoreBackupPreview.preferences) {
+        const preferences = { ...restoreBackupPreview.preferences.data };
+        delete preferences.id;
+        const encryptedPreferences = await encryptDoc(preferences, encryptionKey);
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'usuarios', currentUser.uid, 'configuracion', 'preferencias'), encryptedPreferences);
+        await batch.commit();
+      }
+
+      toast.success('Respaldo restaurado: ' + restoredCount + ' documentos.');
+      setIsRestoreCenterOpen(false);
+      setRestoreFileJSON(null);
+      setRestorePassword('');
+      setRestoreBackupPreview(null);
+    } catch (error) {
+      console.error('La restauración del respaldo no se completó:', error);
+      toast.error('La restauración se detuvo después de ' + restoredCount + ' documentos. Puedes repetirla; conserva los mismos identificadores.');
+    } finally {
+      setRestoreLoading(false);
+    }
+  };
+
+  // Exportar respaldo JSON
   const handleExportJSONBackup = () => {
     try {
       const backupData = {
@@ -1253,11 +1382,11 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.setAttribute("href", url);
-      link.setAttribute("download", `contabilid_app_backup_${new Date().toISOString().slice(0,10)}.json`);
+      link.setAttribute("download", `contabilid_app_export_sin_cifrar_${new Date().toISOString().slice(0,10)}.json`);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      toast.success("📦 Respaldo de datos JSON descargado con éxito!");
+      toast.success("Exportación JSON sin cifrar descargada. Contiene datos personales y financieros.");
     } catch (err) {
       console.error("Error al exportar JSON:", err);
       toast.error("Error al descargar respaldo JSON.");
@@ -6887,9 +7016,9 @@ export class DashboardComponent {
                           <button
                             onClick={handleExportJSONBackup}
                             className="bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-400 font-bold py-2 px-1 rounded-lg text-[10px] border border-indigo-500/20 transition-all text-center flex items-center justify-center gap-1 cursor-pointer"
-                            title="Exportar respaldo de datos en formato JSON"
+                            title="Exportar JSON sin cifrar; el archivo puede leerse sin contraseña"
                           >
-                            JSON
+                            JSON sin cifrar
                           </button>
                         </div>
                       </div>
@@ -11396,6 +11525,17 @@ export class DashboardComponent {
                               <span className="text-slate-200">{backupHealth.lastVerified}</span>
                             </div>
                           </div>
+                          <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-4 flex flex-col gap-3">
+                            <div>
+                              <p className="text-xs font-bold text-white">Respaldo cifrado</p>
+                              <p className="mt-1 text-[11px] text-slate-400">Usa una contraseña de al menos 12 caracteres. La aplicación no la guarda; si la pierdes, no podrás abrir el archivo.</p>
+                            </div>
+                            <input type="password" autoComplete="new-password" value={backupExportPassword} onChange={event => setBackupExportPassword(event.target.value)} placeholder="Contraseña del respaldo" className="w-full rounded-lg border border-white/10 bg-slate-950 px-3 py-2 text-xs text-white" />
+                            <input type="password" autoComplete="new-password" value={backupExportPasswordConfirm} onChange={event => setBackupExportPasswordConfirm(event.target.value)} placeholder="Confirma la contraseña" className="w-full rounded-lg border border-white/10 bg-slate-950 px-3 py-2 text-xs text-white" />
+                            <button type="button" onClick={handleExportEncryptedBackup} className="w-full bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 py-2.5 rounded-xl text-xs font-bold cursor-pointer">
+                              Descargar respaldo cifrado
+                            </button>
+                          </div>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                             <button
                               type="button"
@@ -12522,7 +12662,7 @@ export class DashboardComponent {
           <div className="bg-slate-900 border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl flex flex-col gap-4">
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <h3 className="text-sm font-black text-white uppercase">Restaurar Copia de Seguridad</h3>
-              <button type="button" onClick={() => setIsRestoreCenterOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
+              <button type="button" onClick={() => { setIsRestoreCenterOpen(false); setRestoreFileJSON(null); setRestorePassword(''); setRestoreBackupPreview(null); }} className="text-slate-400 hover:text-white cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -12532,32 +12672,40 @@ export class DashboardComponent {
               onChange={(e) => {
                 const file = e.target.files?.[0];
                 if (!file) return;
+                setRestoreBackupPreview(null);
+                setRestorePassword('');
+                if (file.size > 50 * 1024 * 1024) { toast.error('El archivo supera el límite de 50 MB.'); e.target.value = ''; return; }
                 const reader = new FileReader();
                 reader.onload = () => setRestoreFileJSON(String(reader.result || ''));
                 reader.readAsText(file);
               }}
               className="text-xs text-slate-300"
             />
+            <input
+              type="password"
+              autoComplete="current-password"
+              value={restorePassword}
+              onChange={event => { setRestorePassword(event.target.value); setRestoreBackupPreview(null); }}
+              placeholder="Contraseña del respaldo"
+              className="w-full rounded-lg border border-white/10 bg-slate-950 px-3 py-2 text-xs text-white"
+            />
+            <p className="text-[11px] text-slate-400">Solo se admiten respaldos cifrados de esta cuenta. Al restaurar, los documentos que compartan identificador serán reemplazados; los demás se conservarán.</p>
             <button
               type="button"
-              disabled={!restoreFileJSON || restoreLoading}
-              onClick={() => {
-                setRestoreLoading(true);
-                try {
-                  JSON.parse(restoreFileJSON || '{}');
-                  toast.success('Archivo de respaldo válido verificado.');
-                  setIsRestoreCenterOpen(false);
-                  setRestoreFileJSON(null);
-                } catch {
-                  toast.error('El archivo JSON no es válido.');
-                } finally {
-                  setRestoreLoading(false);
-                }
-              }}
+              disabled={!restoreFileJSON || restorePassword.length < 12 || restoreLoading}
+              onClick={handleVerifyBackup}
               className="w-full bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
             >
-              Verificar y Restaurar
+              {restoreLoading ? 'Validando…' : 'Descifrar y revisar'}
             </button>
+            {restoreBackupPreview && (
+              <div className="rounded-xl border border-amber-500/20 bg-amber-500/5 p-4 flex flex-col gap-3">
+                <p className="text-xs text-white">Respaldo de {new Date(restoreBackupPreview.exportedAt).toLocaleString('es-CO')}; contiene {BACKUP_COLLECTIONS.reduce((total, name) => total + restoreBackupPreview.collections[name].length, 0)} documentos y {restoreBackupPreview.preferences ? 'preferencias' : 'no incluye preferencias'}.</p>
+                <button type="button" disabled={restoreLoading} onClick={handleRestoreBackup} className="w-full bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 py-2.5 rounded-xl text-xs font-bold cursor-pointer">
+                  {restoreLoading ? 'Restaurando…' : 'Confirmar y restaurar'}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
