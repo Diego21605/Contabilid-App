@@ -70,7 +70,7 @@ export function normalizeUtcTimestamp(value: string): string {
 export function getFinancialMonthKeyAtOffset(value: unknown, monthOffset: number): string {
   if (!Number.isInteger(monthOffset)) throw new Error('Desplazamiento mensual inválido.');
   const current = getFinancialMonthKey(value);
-  if (!/^\\d{4}-\\d{2}$/.test(current)) return '';
+  if (current.length !== 7 || current[4] !== '-') return '';
   const [year, month] = current.split('-').map(Number);
   const date = new Date(Date.UTC(year, month - 1 + monthOffset, 1));
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
