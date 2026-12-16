@@ -66,3 +66,21 @@ export function normalizeUtcTimestamp(value: string): string {
   if (Number.isNaN(date.getTime())) throw new Error('Fecha y hora inválidas.');
   return date.toISOString();
 }
+
+export function getFinancialMonthKeyAtOffset(value: unknown, monthOffset: number): string {
+  if (!Number.isInteger(monthOffset)) throw new Error('Desplazamiento mensual inválido.');
+  const current = getFinancialMonthKey(value);
+  if (!/^\\d{4}-\\d{2}$/.test(current)) return '';
+  const [year, month] = current.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1 + monthOffset, 1));
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+export function getFinancialWeekStartKey(value: unknown = new Date()): string {
+  const dateKey = getFinancialDateKey(value);
+  if (!dateKey) return '';
+  const [year, month, day] = dateKey.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  const mondayOffset = (date.getUTCDay() + 6) % 7;
+  return addFinancialDays(dateKey, -mondayOffset);
+}
