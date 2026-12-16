@@ -47,6 +47,7 @@ test('legacy inventory is private and migration resumes without changing malform
     });
     assert.equal(JSON.stringify(inventory).includes('nombre'), false);
     assert.equal(JSON.stringify(inventory).includes('account-1'), false);
+    await assert.rejects(migrateLegacyDocuments(db, uid, null, { collections: ['cuentas'] }));
 
     const firstRun = await migrateLegacyDocuments(db, uid, key, { collections: ['cuentas'], maxDocuments: 2 });
     assert.equal(firstRun.migrated, 2);
