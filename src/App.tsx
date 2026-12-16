@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { transferFunds } from './application/transferFunds';
+import { BACKUP_COLLECTIONS } from './application/backupEncryption';
 import { clearPendingTransferOperationId, getPendingTransferOperationId, isAmbiguousTransferError } from './application/transferOperation';
 import { mutateMovement, recordAccountMovement } from './application/movementLifecycle';
 import { executeAutomaticDebit, payDebt, updateLinkedDebt } from './application/financialOperations';
