@@ -2,7 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { transferFunds } from './application/transferFunds';
 import { BACKUP_COLLECTIONS } from './application/backupEncryption';
 import { clearPendingTransferOperationId, getPendingTransferOperationId, isAmbiguousTransferError } from './application/transferOperation';
-import { mutateMovement, recordAccountMovement } from './application/movementLifecycle';
+import { mutateMovement, recordAccountMovement, recordRecurringAccountMovement } from './application/movementLifecycle';
+import { localDateKey, planRecurringDates, type RecurrenceFrequency } from './domain/recurrence';
 import { executeAutomaticDebit, payDebt, updateLinkedDebt } from './application/financialOperations';
 import { createAccountWithOpening, migrateTrackedOpeningMovements, previewBalance, applyBalancePreview } from './application/recalculateBalance';
 import { nextStatus, statusOf } from './domain/movementLifecycle';
@@ -4143,7 +4144,7 @@ export default function App() {
         splits: processedSplits,
         isRecurring: newTxIsRecurring,
         recurringFreq: newTxRecurringFreq,
-        recurringDay: newTxRecurringDay,
+        recurringDay: Number(newTxDate.slice(8, 10)) || newTxRecurringDay,
         isFavorite: newTxIsFavorite,
         attachmentsList: newTxAttachmentsList
       };
@@ -4253,59 +4254,69 @@ export default function App() {
     }
   };
 
-  // Procesar movimientos recurrentes del mes
+  // Procesa todas las ocurrencias vencidas; el servicio evita duplicarlas de forma atómica.
   const handleProcessMonthlyRecurring = async () => {
     if (!currentUser) return;
-    const currentMonthYear = new Date().toISOString().slice(0, 7); // e.g. "2026-07"
-    
-    // Buscar transacciones marcadas como recurrentes
-    const userRecurring = transactions.filter(t => t.isRecurring && !isOpeningMovement(t) && !isInternalTransfer(t) && !t.paymentId);
+
+    const today = localDateKey(new Date());
+    const userRecurring = transactions.filter(t =>
+      t.isRecurring && !isOpeningMovement(t) && !isInternalTransfer(t) && !t.paymentId
+    );
     if (userRecurring.length === 0) {
-      toast('No tienes movimientos recurrentes configurados. Marca "Repetir periódicamente" al crear un movimiento para automatizarlo.', { icon: 'ℹ️' });
+      toast('No tienes movimientos recurrentes configurados. Marca “Repetir periódicamente” al crear un movimiento.', { icon: 'ℹ️' });
       return;
     }
-    
+
     let createdCount = 0;
     try {
       for (const t of userRecurring) {
-        const day = t.recurringDay || 1;
-        const targetDayStr = day.toString().padStart(2, '0');
-        const targetDateStr = `${currentMonthYear}-${targetDayStr}`;
-        
-        const alreadyExists = transactions.some(item => 
-          item.description.includes(t.description) && item.date && item.date.startsWith(currentMonthYear)
-        );
-        if (!alreadyExists) {
-          const targetAccId = t.accountId || accounts[0]?.id || '';
-          const todayISO = new Date(targetDateStr).toISOString();
-          await recordAccountMovement(db, currentUser.uid, encryptionKey, {
-            monto: t.amount,
-            tipo: t.type === 'income' ? 'ingreso' : 'egreso',
-            categoria: t.category,
-            descripcion: `[Recurrente] ${t.description}`,
-            fecha: targetDateStr,
+        if (typeof t.id !== 'string' || !t.id.trim()) {
+          throw new Error('Una plantilla recurrente no tiene un identificador válido.');
+        }
+        const startDate = typeof t.fecha === 'string' ? t.fecha.slice(0, 10) :
+          typeof t.date === 'string' ? localDateKey(new Date(t.date)) : '';
+        const frequency: RecurrenceFrequency =
+          t.recurringFreq === 'semanal' || t.recurringFreq === 'quincenal' ? t.recurringFreq : 'mensual';
+        const dueDates = planRecurringDates({
+          startDate,
+          frequency,
+          monthlyDay: Number(t.recurringDay) || undefined
+        }, today);
+        const targetAccId = t.accountId || t.cuentaId || accounts[0]?.id || '';
+        if (!targetAccId) throw new Error('No hay una cuenta válida para un movimiento recurrente.');
+
+        for (const occurrenceDate of dueDates) {
+          const occurrenceISO = new Date(occurrenceDate + 'T00:00:00').toISOString();
+          const description = `[Recurrente] ${t.description || t.descripcion || 'Movimiento recurrente'}`;
+          const created = await recordRecurringAccountMovement(db, currentUser.uid, encryptionKey, {
+            monto: t.amount ?? t.monto,
+            tipo: t.type === 'income' || t.tipo === 'ingreso' ? 'ingreso' : 'egreso',
+            categoria: t.category || t.categoria,
+            descripcion: description,
+            fecha: occurrenceDate,
             fechaCreacion: new Date().toISOString(),
             accountId: targetAccId,
             cuentaId: targetAccId,
-            amount: t.amount,
-            type: t.type,
-            category: t.category,
-            description: `[Recurrente] ${t.description}`,
-            date: todayISO,
+            amount: t.amount ?? t.monto,
+            type: t.type === 'income' || t.tipo === 'ingreso' ? 'income' : 'expense',
+            category: t.category || t.categoria,
+            description,
+            date: occurrenceISO,
             tags: [...(t.tags || []), '#Recurrente'],
             reconciliationStatus: 'conciliado'
-          });
-          createdCount++;
+          }, t.id, occurrenceDate);
+          if (created) createdCount++;
         }
       }
+
       if (createdCount > 0) {
-        toast.success(`🎉 Se procesaron ${createdCount} movimiento(s) recurrente(s) para este mes.`);
+        toast.success(`🎉 Se procesaron ${createdCount} movimiento(s) recurrente(s) vencido(s).`);
       } else {
-        toast('Los movimientos recurrentes de este mes ya se encuentran registrados.', { icon: 'ℹ️' });
+        toast('No hay movimientos recurrentes pendientes por registrar.', { icon: 'ℹ️' });
       }
     } catch (err) {
-      console.error("Error al procesar recurrentes:", err);
-      toast.error('Error al generar movimientos recurrentes.');
+      console.error('Error al procesar recurrentes:', err);
+      toast.error(err instanceof Error ? err.message : 'Error al generar movimientos recurrentes.');
     }
   };
 
@@ -11967,8 +11978,19 @@ export class DashboardComponent {
               <div className="flex items-center gap-4 flex-wrap text-xs text-slate-300">
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input type="checkbox" checked={newTxIsRecurring} onChange={(e) => setNewTxIsRecurring(e.target.checked)} className="accent-emerald-500" />
-                  Repetir mensualmente
+                  Repetir periódicamente
                 </label>
+                {newTxIsRecurring && (
+                  <select
+                    value={newTxRecurringFreq}
+                    onChange={event => setNewTxRecurringFreq(event.target.value as RecurrenceFrequency)}
+                    className="bg-slate-950/60 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white"
+                  >
+                    <option value="semanal">Cada semana</option>
+                    <option value="quincenal">Cada dos semanas</option>
+                    <option value="mensual">Cada mes</option>
+                  </select>
+                )}
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input type="checkbox" checked={newTxIsFavorite} onChange={(e) => setNewTxIsFavorite(e.target.checked)} className="accent-amber-500" />
                   Guardar en Favoritos Rápidos
