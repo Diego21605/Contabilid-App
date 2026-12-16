@@ -1,5 +1,6 @@
 import { collection, doc, runTransaction, type Firestore, type DocumentData, type DocumentReference } from 'firebase/firestore';
 import { decryptDoc, encryptDoc } from '../security';
+import { ledgerCountPatch } from './movementLifecycle';
 import { moneyCents, signedImpact } from '../domain/movementLifecycle';
 import { planTransfer, type TransferAccount, type AccountPatch } from '../domain/transfer';
 
@@ -77,7 +78,7 @@ export async function transferFunds(db: Firestore, uid: string, key: CryptoKey |
       const accountPatch = outgoing ? plan.source : plan.target;
       const accountImpact = signedImpact(moneyCents(request.amount, 'Monto'), outgoing ? 'expense' : 'income', account.tipo, accountPatch.originalDebtAmount !== undefined);
       const description = request.description + (outgoing ? ' (Enviado a ' : ' (Recibido de ') + (other.nombre ?? 'Cuenta') + ')';
-      return { ...request.metadata, transferId: operationId, accountImpact, accountId, cuentaId: accountId,
+      return { ...request.metadata, transferId: operationId, movementKind: 'transfer', accountImpact, accountId, cuentaId: accountId,
         monto: request.amount, amount: request.amount, tipo: outgoing ? 'egreso' : 'ingreso', type: outgoing ? 'expense' : 'income',
         categoria: 'Transferencia', category: 'Transferencia', descripcion: description, description,
         fecha: request.date, date: request.dateISO, fechaCreacion: createdAt };
@@ -89,7 +90,7 @@ export async function transferFunds(db: Firestore, uid: string, key: CryptoKey |
     // Finish every read and encryption before issuing any transaction writes.
     const [outData, inData, sourceEncrypted, targetEncrypted, sourceDebtEncrypted, targetDebtEncrypted] = await Promise.all([
       encryptDoc(movement(true), key), encryptDoc(movement(false), key),
-      encryptDoc({ ...sourceData, ...plan.source }, key), encryptDoc({ ...targetData, ...plan.target }, key),
+      encryptDoc({ ...sourceData, ...plan.source, ...ledgerCountPatch(sourceData, 1) }, key), encryptDoc({ ...targetData, ...plan.target, ...ledgerCountPatch(targetData, 1) }, key),
       sourceDebt ? encryptDoc(debtData(sourceDebt, plan.source), key) : Promise.resolve(null),
       targetDebt ? encryptDoc(debtData(targetDebt, plan.target), key) : Promise.resolve(null),
     ]);
@@ -102,3 +103,4 @@ export async function transferFunds(db: Firestore, uid: string, key: CryptoKey |
   });
   return operationId;
 }
+
