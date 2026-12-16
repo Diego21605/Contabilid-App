@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { initializeApp, deleteApp } from 'firebase/app';
 import { getAuth, connectAuthEmulator, signInAnonymously } from 'firebase/auth';
 import { getFirestore, connectFirestoreEmulator, doc, setDoc, getDoc, getDocs, collection, terminate, deleteDoc } from 'firebase/firestore';
-import { deriveKeyFromGoogleUid, encryptDoc, decryptDoc } from '../../src/security';
+import { deriveKeyFromGoogleUid, encryptDoc, decryptDoc, secureUpdateDoc } from '../../src/security';
 import { recordAccountMovement, mutateMovement } from '../../src/application/movementLifecycle';
 import { executeAutomaticDebit, payDebt, updateLinkedDebt } from '../../src/application/financialOperations';
 import { createAccountWithOpening, migrateTrackedOpeningMovements, previewBalance, applyBalancePreview } from '../../src/application/recalculateBalance';
@@ -240,5 +240,25 @@ test('interest-only payment reduces assets without changing principal and revers
     await mutateMovement(f.db, f.uid, f.key, 'payment-interest-out', remove);
     assert.equal((await f.read('deudas', f.debtId)).interestPaidYear, 0);
     assert.equal((await previewBalance(f.db, f.uid, f.key, f.targetId)).balance, 500000);
+  } finally { await f.close(); }
+});
+
+test('failed decryption during secure update preserves the existing encrypted document', async () => {
+  const f = await fixture();
+  try {
+    const ref = f.ref('cuentas', 'protected-account');
+    const original = { nombre: 'Cuenta privada', tipo: 'credito', saldo: 456000 };
+    await setDoc(ref, await encryptDoc(original, f.key));
+
+    const wrongKey = await deriveKeyFromGoogleUid('another-user');
+    await assert.rejects(
+      secureUpdateDoc(ref, original, { saldo: 0 }, wrongKey)
+    );
+
+    const stored = (await getDoc(ref)).data();
+    assert.ok(stored);
+    assert.equal(stored.isEncrypted, true);
+    assert.equal(stored.saldo, undefined);
+    assert.deepEqual(await decryptDoc(stored, f.key), original);
   } finally { await f.close(); }
 });
