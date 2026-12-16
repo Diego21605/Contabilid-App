@@ -2872,13 +2872,14 @@ export default function App() {
     }
 
     const monthsLeft = remaining / totalMonthlyRate;
-    const today = new Date('2026-07-30T05:54:45-07:00');
+    const today = new Date();
     const targetDate = new Date(today.getTime() + monthsLeft * 30.4375 * 24 * 60 * 60 * 1000);
 
     const dateFormatted = targetDate.toLocaleDateString('es-CO', {
       day: 'numeric',
       month: 'long',
-      year: 'numeric'
+      year: 'numeric',
+      timeZone: 'America/Bogota'
     });
 
     return {
