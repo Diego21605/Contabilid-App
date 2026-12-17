@@ -20,7 +20,7 @@ export interface Subscription {
   status: SubscriptionStatus;
   usage: SubscriptionUsage;
   priceIncreaseNote: string;
-  fechaCreacion?: string;
+  fechaCreacion: string;
 }
 
 export interface NewSubscription {
@@ -58,7 +58,7 @@ export function mapSubscription(id: string, data: Record<string, unknown>): Subs
     status,
     usage,
     priceIncreaseNote: note,
-    fechaCreacion: typeof data.fechaCreacion === 'string' ? data.fechaCreacion : undefined
+    fechaCreacion: typeof data.fechaCreacion === 'string' ? data.fechaCreacion : ''
   };
 }
 
