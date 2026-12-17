@@ -111,6 +111,24 @@ export function canonicalizeMovement(movement: MovementRecord): MovementRecord {
   return canonical;
 }
 
+/**
+ * Normalizes the duplicated original-principal property used by account and
+ * debt documents. initialPaid is intentionally retained because it records
+ * the opening value while paidAmount changes as payments are applied.
+ */
+export function canonicalizeDebtFields(fields: Record<string, unknown>): Record<string, unknown> {
+  const canonical = { ...fields };
+  const principal = fields.originalDebt ?? fields.originalDebtAmount;
+  if (fields.originalDebt != null && fields.originalDebtAmount != null &&
+      moneyCents(fields.originalDebt, 'Deuda original') !== moneyCents(fields.originalDebtAmount, 'Deuda original')) {
+    throw new Error('Deuda original inconsistente.');
+  }
+  if (principal != null) canonical.originalDebt = moneyCents(principal, 'Deuda original') / 100;
+  delete canonical.originalDebtAmount;
+  canonical.schemaVersion = 2;
+  return canonical;
+}
+
 export function signedImpact(amount: number, type: 'income' | 'expense', accountType: 'credito' | 'deuda', loan = false): AccountImpact {
   const sign = type === 'income' ? 1 : -1;
   return { balance: accountType === 'credito' ? sign * amount : -sign * amount, original: loan && type === 'expense' ? amount : 0, accountType, loan };
