@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { initializeApp, deleteApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, signInAnonymously } from 'firebase/auth';
-import { collection, connectFirestoreEmulator, doc, getDoc, getFirestore, terminate } from 'firebase/firestore';
+import { connectFirestoreEmulator, doc, getDoc, getFirestore, terminate } from 'firebase/firestore';
 import { createSubscriptionRepository, type Subscription } from '../../src/application/subscriptionRepository';
+import { deriveKeyFromGoogleUid } from '../../src/security';
 
 const host = process.env.FIRESTORE_EMULATOR_HOST;
 const authHost = process.env.FIREBASE_AUTH_EMULATOR_HOST;
@@ -49,12 +50,12 @@ async function waitFor(predicate: () => boolean) {
 test('subscription repository keeps CRUD encrypted and streams updates', async () => {
   const f = await fixture();
   const repository = createSubscriptionRepository(f.db);
+  const key = await deriveKeyFromGoogleUid(f.uid);
   let items: Subscription[] = [];
   let listenerError: Error | null = null;
-  const unsubscribe = repository.subscribe(f.uid, await import('../../src/security').then(m => m.deriveKeyFromGoogleUid(f.uid)),
-    value => { items = value; }, error => { listenerError = error; });
-  const key = await import('../../src/security').then(m => m.deriveKeyFromGoogleUid(f.uid));
+  let unsubscribe: (() => void) | null = null;
   try {
+    unsubscribe = repository.subscribe(f.uid, key, value => { items = value; }, error => { listenerError = error; });
     const id = await repository.create(f.uid, key, {
       name: 'Internet',
       cost: 120000,
@@ -78,7 +79,7 @@ test('subscription repository keeps CRUD encrypted and streams updates', async (
     await waitFor(() => !items.some(item => item.id === id));
     assert.equal(listenerError, null);
   } finally {
-    unsubscribe();
+    unsubscribe?.();
     await f.close();
   }
 });
