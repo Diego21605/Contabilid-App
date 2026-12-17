@@ -4363,12 +4363,8 @@ export default function App() {
                                         }}
                                         className={`px-2.5 py-1 text-[10px] font-extrabold rounded-lg transition-all cursor-pointer ${
                                           currentUsage === opt
-                                            ? opt === 'Sí'
-                                              ? 'bg-emerald-500 text-slate-950 shadow-sm'
-                                              : opt === 'No'
-                                              ? 'bg-rose-500 text-white shadow-sm'
-                                              : 'bg-amber-500 text-slate-950 shadow-sm'
-                                            : 'text-slate-400 hover:text-white hover:bg-white/5'
+                                      ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                                      : 'text-slate-400 hover:text-white hover:bg-white/5'
                                         }`}
                                       >
                                         {opt}
@@ -4970,11 +4966,11 @@ export default function App() {
                             <div className="flex flex-col gap-1.5">
                               <div className="flex justify-between text-xs">
                                 <span className="text-slate-400">Total Gastos/Egresos Mensuales (Mes Actual)</span>
-                                <strong className="text-rose-400 font-mono">${(currentMonthTxs.filter(isFinancialExpense).reduce((sum, t) => sum + t.amount, 0)).toLocaleString('es-CO')}</strong>
+                                <strong className="text-outflow font-mono">${(currentMonthTxs.filter(isFinancialExpense).reduce((sum, t) => sum + t.amount, 0)).toLocaleString('es-CO')}</strong>
                               </div>
                               <div className="w-full h-3 bg-white/5 rounded-full overflow-hidden border border-white/5">
                                 <div 
-                                  className="h-full bg-rose-500 rounded-full transition-all duration-500" 
+                                  className="h-full bg-outflow rounded-full transition-all duration-500" 
                                   style={{ 
                                     width: `${(() => {
                                       const inc = currentMonthTxs.filter(isFinancialIncome).reduce((sum, t) => sum + t.amount, 0);
@@ -5369,7 +5365,7 @@ export default function App() {
 
                             return (
                               <div className="flex flex-col gap-4">
-                                <div className="p-4 bg-slate-950/60 border border-amber-500/20 rounded-xl flex flex-col gap-2">
+                                <div className="p-4 bg-slate-950/60 border border-white/10 rounded-xl flex flex-col gap-2">
                                   <div className="flex justify-between items-center text-xs">
                                     <span className="font-bold text-white">Ingresos Brutos Declarables:</span>
                                     <span className="font-mono text-emerald-400 font-bold">${grossIncome.toLocaleString('es-CO')}</span>
@@ -5383,8 +5379,8 @@ export default function App() {
                                     <span className="font-mono text-slate-300">-${deductiblePension.toLocaleString('es-CO')}</span>
                                   </div>
                                   <div className="border-t border-white/10 pt-2 flex justify-between items-center text-xs font-bold">
-                                    <span className="text-amber-400">Renta Líquida Gravable Estimada:</span>
-                                    <span className="font-mono text-amber-400">${estimatedTaxable.toLocaleString('es-CO')}</span>
+                                    <span className="text-slate-300">Renta Líquida Gravable Estimada:</span>
+                                    <span className="font-mono text-slate-300">${estimatedTaxable.toLocaleString('es-CO')}</span>
                                   </div>
                                   <div className="text-[10px] text-slate-500 mt-1">
                                     Tarifa Marginal Estimada de Impuesto sobre la Renta: <strong className="text-white">{estimatedTaxTier}</strong>
@@ -5420,7 +5416,7 @@ export default function App() {
                                       <div key={i} className="p-2.5 text-xs grid grid-cols-12 gap-2 hover:bg-white/5">
                                         <span className="col-span-3 font-bold text-slate-300">{m} {currentYear}</span>
                                         <span className="col-span-3 text-right font-mono text-emerald-400">${inc.toLocaleString('es-CO')}</span>
-                                        <span className="col-span-3 text-right font-mono text-rose-400">${exp.toLocaleString('es-CO')}</span>
+                                        <span className="col-span-3 text-right font-mono text-outflow">${exp.toLocaleString('es-CO')}</span>
                                         <span className={`col-span-3 text-right font-mono font-bold ${net >= 0 ? 'text-white' : 'text-rose-400'}`}>${net.toLocaleString('es-CO')}</span>
                                       </div>
                                     );
@@ -5514,7 +5510,7 @@ export default function App() {
                                   </div>
                                   <div className="p-3 bg-white/5 rounded-lg border border-white/5">
                                     <span className="text-[9px] text-slate-400 block uppercase">Egresos Totales</span>
-                                    <strong className="text-sm font-mono text-rose-400 block mt-0.5">${exp.toLocaleString('es-CO')}</strong>
+                                    <strong className="text-sm font-mono text-outflow block mt-0.5">${exp.toLocaleString('es-CO')}</strong>
                                   </div>
                                   <div className="p-3 bg-white/5 rounded-lg border border-white/5">
                                     <span className="text-[9px] text-slate-400 block uppercase">Saldo Neto</span>
@@ -5564,7 +5560,7 @@ export default function App() {
                                     const typeLabel = isOpening ? 'Apertura' : isTransfer ? 'Transferencia' : isIncome ? 'Ingreso' : 'Egreso';
                                     const typeClass = isOpening ? 'bg-slate-500/10 border-slate-500/25 text-slate-300' :
                                       isTransfer ? 'bg-sky-500/10 border-sky-500/25 text-sky-400' :
-                                      isIncome ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400' : 'bg-rose-500/10 border-rose-500/25 text-rose-400';
+                                      isIncome ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400' : 'bg-outflow/10 border-outflow/25 text-outflow';
                                     return (
                                       <div key={idx} className="p-3 text-xs text-slate-300 grid grid-cols-12 gap-3 hover:bg-white/5">
                                         <span className="col-span-3 font-mono text-slate-400">{item.date || item.fecha}</span>
@@ -5994,7 +5990,7 @@ export default function App() {
                                         {greetingTime}, {userName}.
                                       </h2>
                                       <span className="text-[10px] font-bold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full flex items-center gap-1">
-                                        <Sparkles className="w-3 h-3 text-yellow-400" /> Resumen IA
+                                        <Sparkles className="w-3 h-3 text-emerald-400" /> Resumen IA
                                       </span>
                                     </div>
                                     <p className="text-xs text-slate-400 mt-0.5">Diagnóstico sintético de tu comportamiento financiero actual</p>
@@ -6208,7 +6204,7 @@ export default function App() {
                                           <span className="text-base">{ev.icon}</span>
                                           <span className="font-semibold text-white">{ev.label}</span>
                                         </div>
-                                        <span className={`font-extrabold ${ev.type === 'income' ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                        <span className={`font-extrabold ${ev.type === 'income' ? 'text-emerald-400' : 'text-outflow'}`}>
                                           {ev.type === 'income' ? '+' : '-'} {formatValue(ev.amount)}
                                         </span>
                                       </div>
@@ -6302,14 +6298,14 @@ export default function App() {
                                 <div className="flex flex-col gap-1">
                                   <div className="flex justify-between items-center text-xs">
                                     <span className="font-bold text-slate-300">Gastos</span>
-                                    <span className="font-extrabold text-red-400">{formatValue(gastosMes)}</span>
+                                    <span className="font-extrabold text-outflow">{formatValue(gastosMes)}</span>
                                   </div>
                                   <div className="w-full bg-slate-950/50 rounded-full h-2.5 overflow-hidden border border-white/5">
                                     <motion.div 
                                       initial={{ width: 0 }}
                                       animate={{ width: `${pctGastos}%` }}
                                       transition={{ duration: 0.6, ease: "easeOut" }}
-                                      className="bg-red-500 h-full rounded-full shadow-lg shadow-red-500/20"
+                                      className="bg-outflow h-full rounded-full shadow-lg shadow-outflow/20"
                                     />
                                   </div>
                                 </div>
@@ -6424,7 +6420,7 @@ export default function App() {
 
                                   <div className="text-[10px] text-slate-500 font-mono flex items-center justify-between border-t border-white/5 pt-2">
                                     <span>Total Gasto</span>
-                                    <span className="font-extrabold text-rose-400">{formatValue(totalGastosMes)}</span>
+                                    <span className="font-extrabold text-outflow">{formatValue(totalGastosMes)}</span>
                                   </div>
                                 </div>
                               );
@@ -6603,7 +6599,7 @@ export default function App() {
                                           );
                                         })()}
                                       </td>
-                                      <td className={`py-3 text-right font-bold text-[13px] ${isOpening ? 'text-slate-300' : isTransfer ? 'text-sky-400' : tx.type === 'income' ? 'text-emerald-400' : 'text-red-400'}`}>
+                                      <td className={`py-3 text-right font-bold text-[13px] ${isOpening ? 'text-slate-300' : isTransfer ? 'text-sky-400' : tx.type === 'income' ? 'text-emerald-400' : 'text-outflow'}`}>
                                         {isOpening ? 'Apertura · ' : isTransfer ? 'Transferencia · ' : tx.type === 'income' ? '+' : '-'}${tx.amount.toFixed(2)}
                                       </td>
                                       <td className="py-3 text-center">
@@ -6750,7 +6746,7 @@ export default function App() {
                                          {lastTx.description || lastTx.category}
                                        </span>
                                      </div>
-                                     <span className={`font-mono font-bold shrink-0 ${isOpeningMovement(lastTx) ? 'text-slate-300' : isInternalTransfer(lastTx) ? 'text-sky-400' : lastTx.type === 'income' ? 'text-emerald-400' : 'text-red-400'}`}>
+                                     <span className={`font-mono font-bold shrink-0 ${isOpeningMovement(lastTx) ? 'text-slate-300' : isInternalTransfer(lastTx) ? 'text-sky-400' : lastTx.type === 'income' ? 'text-emerald-400' : 'text-outflow'}`}>
                                        {isOpeningMovement(lastTx) ? 'Apertura · ' : isInternalTransfer(lastTx) ? 'Transferencia · ' : lastTx.type === 'income' ? '+' : '-'}${lastTx.amount.toLocaleString('es-ES', { maximumFractionDigits: 0 })}
                                      </span>
                                    </div>
@@ -6775,7 +6771,7 @@ export default function App() {
                                          </div>
                                          <div className="flex justify-between items-center text-[10px]">
                                            <span className="text-slate-400">Deuda Actual:</span>
-                                           <span className="text-rose-400 font-mono font-bold">${m.usedCredit.toLocaleString('es-CO')}</span>
+                                           <span className="text-outflow font-mono font-bold">${m.usedCredit.toLocaleString('es-CO')}</span>
                                          </div>
                                          <div className="flex flex-col gap-1 mt-0.5">
                                            <div className="flex justify-between text-[9px] text-slate-400">
@@ -6809,7 +6805,7 @@ export default function App() {
                                          </div>
                                          <div className="flex justify-between items-center text-[10px]">
                                            <span className="text-slate-400">Saldo Pendiente:</span>
-                                           <span className="text-rose-400 font-mono font-bold">${lm.outstandingBalance.toLocaleString('es-CO')}</span>
+                                           <span className="text-outflow font-mono font-bold">${lm.outstandingBalance.toLocaleString('es-CO')}</span>
                                          </div>
                                          <div className="flex flex-col gap-1 mt-0.5">
                                            <div className="flex justify-between text-[9px] text-slate-400">
@@ -6832,14 +6828,14 @@ export default function App() {
                                    <div className="flex justify-between items-end border-t border-white/5 pt-2 mt-1">
                                      <div>
                                        <span className="text-[9px] font-mono text-slate-500 uppercase block leading-none">Saldo Actual</span>
-                                       <span className={`text-xl font-extrabold block mt-1 ${acc.tipo === 'credito' ? 'text-white' : 'text-rose-400'}`}>
+                                       <span className={`text-xl font-extrabold block mt-1 ${acc.tipo === 'credito' ? 'text-white' : 'text-outflow'}`}>
                                          ${acc.saldo.toLocaleString('es-CO', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
                                        </span>
                                      </div>
 
                                      <div className="text-right font-mono text-[9px] text-slate-400 flex flex-col gap-0.5">
                                        <span className="text-emerald-400 leading-none">+{monthIn.toLocaleString('es-CO', { maximumFractionDigits: 0 })} IN</span>
-                                       <span className="text-red-400 leading-none">-${monthOut.toLocaleString('es-CO', { maximumFractionDigits: 0 })} OUT</span>
+                                       <span className="text-outflow leading-none">-${monthOut.toLocaleString('es-CO', { maximumFractionDigits: 0 })} OUT</span>
                                      </div>
                                    </div>
                                  )}
@@ -7003,7 +6999,7 @@ export default function App() {
                                         </div>
                                         <div>
                                           <span className="text-[9px] text-slate-400 uppercase block font-mono">Deuda Actual</span>
-                                          <span className="text-sm font-black text-rose-400 font-mono">${m.usedCredit.toLocaleString('es-CO')}</span>
+                                          <span className="text-sm font-black text-outflow font-mono">${m.usedCredit.toLocaleString('es-CO')}</span>
                                         </div>
                                         <div>
                                           <span className="text-[9px] text-slate-400 uppercase block font-mono">Cupo Disponible</span>
@@ -7034,11 +7030,11 @@ export default function App() {
                                   return (
                                     <div className="flex flex-col gap-3 border-t border-white/5 pt-3">
                                       <div className="flex justify-between items-center">
-                                        <span className="text-[10px] font-mono text-amber-400 uppercase tracking-wider font-bold flex items-center gap-1.5">
+                                        <span className="text-[10px] font-mono text-slate-300 uppercase tracking-wider font-bold flex items-center gap-1.5">
                                           <Landmark className="w-3.5 h-3.5" />
                                           Métricas de Deuda / Préstamo
                                         </span>
-                                        <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase border bg-amber-500/10 text-amber-300 border-amber-500/20">
+                                        <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase border bg-white/5 text-slate-300 border-white/10">
                                           Deuda / Préstamo
                                         </span>
                                       </div>
@@ -7083,7 +7079,7 @@ export default function App() {
                                       ${selectedAcc.saldo.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                     </span>
                                   </div>
-                                  <span className={`text-[10px] font-bold px-3 py-1 rounded-full uppercase border ${selectedAcc.tipo === 'credito' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : 'bg-red-500/10 text-red-400 border-red-500/20'}`}>
+                                  <span className={`text-[10px] font-bold px-3 py-1 rounded-full uppercase border ${selectedAcc.tipo === 'credito' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : 'bg-outflow/10 text-outflow border-outflow/20'}`}>
                                     {selectedAcc.tipo === 'credito' ? 'Activo' : 'Tarjeta / Pasivo'}
                                   </span>
                                 </div>
@@ -7102,7 +7098,7 @@ export default function App() {
                                   className="bg-white/5 hover:bg-white/10 active:scale-[0.98] text-slate-300 hover:text-white font-bold text-xs px-3.5 py-2.5 rounded-xl border border-white/10 flex items-center justify-center gap-1.5 transition-all cursor-pointer"
                                   title="Recalcular el saldo real de esta cuenta a partir de sus movimientos"
                                 >
-                                  <RefreshCw className="w-3.5 h-3.5 text-yellow-400" />
+                                  <RefreshCw className="w-3.5 h-3.5 text-emerald-400" />
                                   <span className="hidden sm:inline">Recalcular Saldo</span>
                                 </button>
                               </div>
@@ -7308,7 +7304,7 @@ export default function App() {
                                             {currentBadge.label}
                                           </button>
 
-                                          <span className={`font-mono font-bold ${isOpeningMovement(tx) ? 'text-slate-300' : isInternalTransfer(tx) ? 'text-sky-400' : tx.type === 'income' ? 'text-emerald-400' : 'text-red-400'} ${st === 'anulado' ? 'line-through opacity-50' : ''}`}>
+                                          <span className={`font-mono font-bold ${isOpeningMovement(tx) ? 'text-slate-300' : isInternalTransfer(tx) ? 'text-sky-400' : tx.type === 'income' ? 'text-emerald-400' : 'text-outflow'} ${st === 'anulado' ? 'line-through opacity-50' : ''}`}>
                                             {isOpeningMovement(tx) ? 'Apertura · ' : isInternalTransfer(tx) ? 'Transferencia · ' : tx.type === 'income' ? '+' : '-'}${tx.amount.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                           </span>
 
@@ -7349,7 +7345,7 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => processAutomaticDebits(true)}
-                              className="bg-yellow-500/10 hover:bg-yellow-500/20 text-yellow-400 border border-yellow-500/20 font-bold px-3 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer transition-all"
+                              className="bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/20 font-bold px-3 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer transition-all"
                               title="Verificar fechas de cobro y validar saldos disponibles"
                             >
                               <RefreshCw className="w-3.5 h-3.5" />
@@ -7488,7 +7484,7 @@ export default function App() {
                                       <button
                                         type="button"
                                         onClick={() => processAutomaticDebits(true)}
-                                        className="text-[9px] font-bold text-yellow-400 hover:underline flex items-center gap-1 cursor-pointer"
+                                        className="text-[9px] font-bold text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer"
                                       >
                                         <Zap className="w-3 h-3" />
                                         Ejecutar
@@ -7554,8 +7550,8 @@ export default function App() {
                       {/* FAVORITOS RÁPIDOS (BARRA HORIZONTAL EN 1-CLIC) */}
                       <div className="bg-slate-950/40 border border-white/5 rounded-2xl p-3 flex flex-col gap-2">
                         <div className="flex items-center justify-between">
-                          <span className="text-[10px] font-bold text-amber-400 uppercase tracking-wider flex items-center gap-1">
-                            <Star className="w-3.5 h-3.5 fill-amber-400/20" />
+                          <span className="text-[10px] font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1">
+                            <Star className="w-3.5 h-3.5 bg-white/5" />
                             Favoritos Frecuentes (Registrar en 1-clic)
                           </span>
                           <span className="text-[9px] text-slate-500">Haz clic para precargar</span>
@@ -7570,11 +7566,11 @@ export default function App() {
                               <button
                                 key={fav.id}
                                 onClick={() => handleApplyFavorite(fav)}
-                                className="px-3 py-1.5 bg-white/5 hover:bg-amber-500/10 border border-white/10 hover:border-amber-500/30 rounded-xl text-xs font-semibold text-slate-200 hover:text-amber-300 transition-all cursor-pointer flex items-center gap-1.5 shrink-0"
+                                className="px-3 py-1.5 bg-white/5 hover:bg-white/5 border border-white/10 hover:border-white/10 rounded-xl text-xs font-semibold text-slate-200 hover:text-slate-300 transition-all cursor-pointer flex items-center gap-1.5 shrink-0"
                               >
                                 <span>{fav.emoji}</span>
                                 <span>{fav.title}</span>
-                                <span className="text-[10px] text-amber-400 font-mono font-bold">${fav.amount.toLocaleString('es-ES')}</span>
+                                <span className="text-[10px] text-slate-300 font-mono font-bold">${fav.amount.toLocaleString('es-ES')}</span>
                               </button>
                             ))
                           )}
@@ -7788,12 +7784,12 @@ export default function App() {
                               <ArrowUpRight className="w-6 h-6 text-emerald-400" />
                             </div>
 
-                            <div className="bg-red-500/10 border border-red-500/20 rounded-2xl p-4 shadow-sm flex justify-between items-center">
+                            <div className="bg-outflow/10 border border-outflow/20 rounded-2xl p-4 shadow-sm flex justify-between items-center">
                               <div>
-                                <span className="text-[9px] font-mono text-red-400 block uppercase font-bold">Gastos Filtrados</span>
-                                <span className="text-xl font-black text-red-400 mt-1 block">-${exp.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                                <span className="text-[9px] font-mono text-outflow block uppercase font-bold">Gastos Filtrados</span>
+                                <span className="text-xl font-black text-outflow mt-1 block">-${exp.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                               </div>
-                              <ArrowDownRight className="w-6 h-6 text-red-400" />
+                              <ArrowDownRight className="w-6 h-6 text-outflow" />
                             </div>
 
                             <div className={`border rounded-2xl p-4 shadow-sm flex justify-between items-center ${neto >= 0 ? 'bg-blue-500/10 border-blue-500/20 text-blue-400' : 'bg-rose-500/10 border-rose-500/20 text-rose-400'}`}>
@@ -7958,7 +7954,7 @@ export default function App() {
                                                         </button>
                                                       )}
 
-                                                      <span className={`text-sm font-black font-mono ${isOpening ? 'text-slate-300' : isTransfer ? 'text-sky-400' : isIncome ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                                      <span className={`text-sm font-black font-mono ${isOpening ? 'text-slate-300' : isTransfer ? 'text-sky-400' : isIncome ? 'text-emerald-400' : 'text-outflow'}`}>
                                                         {isOpening ? 'Apertura · ' : isTransfer ? 'Transferencia · ' : isIncome ? '+' : '-'}${Number(tx.amount || 0).toLocaleString('es-CO')}
                                                       </span>
 
@@ -8080,7 +8076,7 @@ export default function App() {
                                                 {reconStatus === 'conciliado' ? '✔️ Conciliado' : reconStatus === 'pendiente' ? '🟡 Pendiente' : '🚫 Anulado'}
                                               </button>
                                             </td>
-                                            <td className={`py-3 px-4 text-right font-mono font-bold whitespace-nowrap ${isOpening ? 'text-slate-300' : isTransfer ? 'text-sky-400' : isIncome ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                            <td className={`py-3 px-4 text-right font-mono font-bold whitespace-nowrap ${isOpening ? 'text-slate-300' : isTransfer ? 'text-sky-400' : isIncome ? 'text-emerald-400' : 'text-outflow'}`}>
                                               {isOpening ? 'Apertura · ' : isTransfer ? 'Transferencia · ' : isIncome ? '+' : '-'}${Number(tx.amount || 0).toLocaleString('es-CO')}
                                             </td>
                                             <td className="py-3 px-4 text-right whitespace-nowrap">
@@ -8193,7 +8189,7 @@ export default function App() {
                                           {loc.items.slice(0, 4).map((item: any) => (
                                             <div key={item.id} className="flex items-center justify-between text-[11px]">
                                               <span className="text-slate-300 truncate max-w-[65%]">{item.description || item.category}</span>
-                                              <span className={`font-mono font-semibold ${item.type === 'income' ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                              <span className={`font-mono font-semibold ${item.type === 'income' ? 'text-emerald-400' : 'text-outflow'}`}>
                                                 ${Number(item.amount || 0).toLocaleString('es-CO')}
                                               </span>
                                             </div>
@@ -8306,7 +8302,7 @@ export default function App() {
                       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                         {/* Categorías de Egresos */}
                         <div className="bg-white/5 border border-white/10 rounded-2xl p-5 flex flex-col gap-4">
-                          <h4 className="text-xs font-black text-rose-400 uppercase tracking-wider flex items-center gap-2">
+                          <h4 className="text-xs font-black text-outflow uppercase tracking-wider flex items-center gap-2">
                             <ArrowDownRight className="w-4 h-4" />
                             Categorías de Egresos ({categories.expense.length})
                           </h4>
@@ -8522,7 +8518,7 @@ export default function App() {
                       </div>
                     ) : (
                       <div className="bg-white/5 border border-white/10 rounded-2xl p-5 flex flex-col gap-4">
-                        <h4 className="text-xs font-black text-amber-400 uppercase tracking-wider flex items-center gap-2">
+                        <h4 className="text-xs font-black text-slate-300 uppercase tracking-wider flex items-center gap-2">
                           <Archive className="w-4 h-4" />
                           Categorías Archivadas
                         </h4>
@@ -8624,7 +8620,7 @@ export default function App() {
                         </div>
                         <div className="bg-white/5 border border-white/10 rounded-2xl p-4">
                           <span className="text-[10px] font-mono text-slate-400 uppercase">Ejecutado Actual</span>
-                          <div className="text-xl font-black text-amber-400 font-mono mt-1">${totalSpentBudgets.toLocaleString('es-CO')}</div>
+                          <div className="text-xl font-black text-slate-300 font-mono mt-1">${totalSpentBudgets.toLocaleString('es-CO')}</div>
                         </div>
                         <div className="bg-white/5 border border-white/10 rounded-2xl p-4">
                           <span className="text-[10px] font-mono text-slate-400 uppercase">Margen Disponible</span>
@@ -8771,7 +8767,7 @@ export default function App() {
                               </div>
                               <div className="p-4 bg-slate-950/60 border border-white/5 rounded-xl">
                                 <span className="text-[10px] font-mono text-slate-400 uppercase">Gasto Simulado</span>
-                                <div className="text-lg font-black text-amber-400 font-mono mt-1">${simulatedTotal.toLocaleString('es-CO')}</div>
+                                <div className="text-lg font-black text-slate-300 font-mono mt-1">${simulatedTotal.toLocaleString('es-CO')}</div>
                               </div>
                               <div className="p-4 bg-slate-950/60 border border-white/5 rounded-xl">
                                 <span className="text-[10px] font-mono text-slate-400 uppercase">Ahorro Proyectado</span>
@@ -9036,7 +9032,7 @@ export default function App() {
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900/40 border border-white/5 rounded-2xl p-5 shadow-lg">
                         <div>
                           <h3 className="text-sm font-black text-white tracking-wider uppercase flex items-center gap-2">
-                            <CreditCard className="w-4 h-4 text-rose-400" />
+                            <CreditCard className="w-4 h-4 text-outflow" />
                             Control de Deudas, Tarjetas y Estrategia de Pago
                           </h3>
                           <p className="text-[11px] text-slate-400 mt-1">
@@ -9046,7 +9042,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => setIsAddDebtModalOpen(true)}
-                          className="bg-rose-500 hover:bg-rose-400 text-white px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-lg shadow-rose-500/15"
+                          className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-lg shadow-emerald-500/15"
                         >
                           <PlusCircle className="w-4 h-4" />
                           Registrar Deuda
@@ -9056,11 +9052,11 @@ export default function App() {
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                         <div className="bg-white/5 border border-white/10 rounded-2xl p-4">
                           <span className="text-[10px] font-mono text-slate-400 uppercase">Deuda Total Pendiente</span>
-                          <div className="text-xl font-black text-rose-400 font-mono mt-1">${totalDebtBalance.toLocaleString('es-CO')}</div>
+                          <div className="text-xl font-black text-outflow font-mono mt-1">${totalDebtBalance.toLocaleString('es-CO')}</div>
                         </div>
                         <div className="bg-white/5 border border-white/10 rounded-2xl p-4">
                           <span className="text-[10px] font-mono text-slate-400 uppercase">Cuota Mínima Mensual</span>
-                          <div className="text-xl font-black text-amber-400 font-mono mt-1">${totalMinPayments.toLocaleString('es-CO')}</div>
+                          <div className="text-xl font-black text-slate-300 font-mono mt-1">${totalMinPayments.toLocaleString('es-CO')}</div>
                         </div>
                         <div className="bg-white/5 border border-white/10 rounded-2xl p-4">
                           <span className="text-[10px] font-mono text-slate-400 uppercase">Tasa Promedio E.A.</span>
@@ -9093,7 +9089,7 @@ export default function App() {
                               <button
                                 type="button"
                                 onClick={() => setDebtShowInterests(!debtShowInterests)}
-                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${debtShowInterests ? 'bg-amber-500/15 text-amber-400 border-amber-500/30' : 'bg-white/5 text-slate-400 border-white/10'}`}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${debtShowInterests ? 'bg-white/5 text-slate-300 border-white/10' : 'bg-white/5 text-slate-400 border-white/10'}`}
                               >
                                 Ver Intereses
                               </button>
@@ -9201,7 +9197,7 @@ export default function App() {
                                 </div>
 
                                 <div className="flex justify-between items-baseline text-xs font-mono">
-                                  <span className="text-rose-400 font-bold text-base">${bal.toLocaleString('es-CO')}</span>
+                                  <span className="text-outflow font-bold text-base">${bal.toLocaleString('es-CO')}</span>
                                   <span className="text-slate-400">{isCard ? `Cupo total: ${orig ? '$' + orig.toLocaleString('es-CO') : 'Sin configurar'} (${pctPaid}% utilizado)` : `Original: $${orig.toLocaleString('es-CO')} (${pctPaid}% pagado)`}</span>
                                 </div>
 
@@ -9223,7 +9219,7 @@ export default function App() {
                                   {debtShowInterests && (
                                     <div className="col-span-2 pt-1 border-t border-white/5 flex justify-between">
                                       <span className="text-slate-400">Intereses pagados este año:</span>
-                                      <span className="font-mono text-amber-400">${Number(debt.interestPaidYear || 0).toLocaleString('es-CO')}</span>
+                                      <span className="font-mono text-slate-300">${Number(debt.interestPaidYear || 0).toLocaleString('es-CO')}</span>
                                     </div>
                                   )}
                                 </div>
@@ -9628,7 +9624,7 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => setIsRestoreCenterOpen(true)}
-                              className="bg-amber-500/15 hover:bg-amber-500/25 text-amber-400 border border-amber-500/30 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
+                              className="bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
                             >
                               Restaurar Respaldo
                             </button>
@@ -9856,7 +9852,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setActTxType('expense')}
-                  className={`py-2 rounded-xl text-xs font-bold border cursor-pointer ${actTxType === 'expense' ? 'bg-rose-500/20 border-rose-500 text-rose-400' : 'bg-white/5 border-white/10 text-slate-400'}`}
+                  className={`py-2 rounded-xl text-xs font-bold border cursor-pointer ${actTxType === 'expense' ? 'bg-outflow/20 border-outflow text-outflow' : 'bg-white/5 border-white/10 text-slate-400'}`}
                 >
                   Retiro / Cargo
                 </button>
@@ -9919,7 +9915,7 @@ export default function App() {
                         ? t === 'income'
                           ? 'bg-emerald-500/20 border-emerald-500 text-emerald-400'
                           : t === 'expense'
-                          ? 'bg-rose-500/20 border-rose-500 text-rose-400'
+                          ? 'bg-outflow/20 border-outflow text-outflow'
                           : 'bg-sky-500/20 border-sky-500 text-sky-400'
                         : 'bg-white/5 border-white/10 text-slate-400'
                     }`}
@@ -10247,7 +10243,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setNewCatType('expense')}
-                  className={`py-2 rounded-xl text-xs font-bold border cursor-pointer ${newCatType === 'expense' ? 'bg-rose-500/20 border-rose-500 text-rose-400' : 'bg-white/5 border-white/10 text-slate-400'}`}
+                  className={`py-2 rounded-xl text-xs font-bold border cursor-pointer ${newCatType === 'expense' ? 'bg-outflow/20 border-outflow text-outflow' : 'bg-white/5 border-white/10 text-slate-400'}`}
                 >
                   Egreso
                 </button>
@@ -10611,7 +10607,7 @@ export default function App() {
               <button
                 type="submit"
                 disabled={newDebtLoading}
-                className="w-full bg-rose-500 hover:bg-rose-400 text-white py-2.5 rounded-xl text-xs font-bold cursor-pointer"
+                className="w-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
               >
                 {newDebtLoading ? 'Guardando...' : 'Registrar Deuda'}
               </button>
@@ -10774,7 +10770,7 @@ export default function App() {
               type="button"
               disabled={!restoreFileJSON || restorePassword.length < 12 || restoreLoading}
               onClick={handleVerifyBackup}
-              className="w-full bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
+              className="w-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
             >
               {restoreLoading ? 'Validando…' : 'Descifrar y revisar'}
             </button>
