@@ -271,8 +271,8 @@ export async function mutateMovement(db: Firestore, uid: string, rawKey: CryptoK
         effects.push(detail);
       }
       if (action.kind !== 'delete') {
-        writes.push({ ref: entry.ref, data: await encryptDoc({ ...entry.data, reconciliationStatus: plan.target, estadoConciliacion: plan.target,
-          ...(verifiedImpact != null ? { accountImpact: verifiedImpact } : {}), lifecycleReversed: plan.target === 'anulado', fechaActualizacion: at }, key) });
+        writes.push({ ref: entry.ref, data: await encryptDoc(canonicalizeMovement({ ...entry.data, reconciliationStatus: plan.target, estadoConciliacion: plan.target,
+          ...(verifiedImpact != null ? { accountImpact: verifiedImpact } : {}), lifecycleReversed: plan.target === 'anulado', fechaActualizacion: at }), key) });
       }
     }
     if (payment?.interestOnly && plan.factor !== 0) {
