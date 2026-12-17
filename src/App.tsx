@@ -16,6 +16,7 @@ import { calculateHistoricalBudgetPerformance } from './domain/historicalBudgetP
 import { calculatePeriodSpendForCategory } from './domain/budgetPeriodSpending';
 import { calculateAverage12MonthsSpendForCategory } from './domain/averageBudgetSpend';
 import { calculateMonthlySpendForCategory } from './domain/monthlyCategorySpend';
+import { getBudgetPeriodBounds } from './domain/budgetPeriodRange';
 
 import { getSubcategoriesForCategory } from './domain/categorySubcategories';
 import { accountBalanceDelta, isAccountExpense, isAccountIncome, isFinancialExpense, isFinancialIncome, isInternalTransfer, isOpeningMovement, sumFinancialExpense, sumFinancialIncome } from './domain/financialActivity';
@@ -3119,30 +3120,7 @@ export default function App() {
   // Calcular ritmo de gasto y proyección de fecha de agotamiento
   const getBudgetBurnRateAndExhaustionDate = (budgetCategory: string, maxAmount: number, period: 'semanal' | 'quincenal' | 'mensual' | 'anual' = 'mensual') => {
     const now = new Date();
-    let periodStart = new Date();
-    let periodEnd = new Date();
-
-    if (period === 'semanal') {
-      const day = now.getDay();
-      const diffToMonday = (day === 0 ? -6 : 1) - day;
-      periodStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diffToMonday, 0, 0, 0);
-      periodEnd = new Date(periodStart.getTime() + 7 * 24 * 3600 * 1000);
-    } else if (period === 'quincenal') {
-      if (now.getDate() <= 15) {
-        periodStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0);
-        periodEnd = new Date(now.getFullYear(), now.getMonth(), 15, 23, 59, 59);
-      } else {
-        periodStart = new Date(now.getFullYear(), now.getMonth(), 16, 0, 0, 0);
-        periodEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
-      }
-    } else if (period === 'anual') {
-      periodStart = new Date(now.getFullYear(), 0, 1, 0, 0, 0);
-      periodEnd = new Date(now.getFullYear(), 11, 31, 23, 59, 59);
-    } else {
-      // Mensual
-      periodStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0);
-      periodEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
-    }
+    const { periodStart, periodEnd } = getBudgetPeriodBounds(now, period);
 
     const currentSpend = getPeriodSpendForCategory(budgetCategory, period);
     return calculateBudgetBurnRateAndExhaustionDate(currentSpend, maxAmount, now, periodStart, periodEnd);
