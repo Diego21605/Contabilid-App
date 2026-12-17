@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { formatNumberMask, parseNumberMask } from './domain/numberMask';
 import { transferFunds } from './application/transferFunds';
 import { BACKUP_COLLECTIONS } from './application/backupEncryption';
 import { clearPendingTransferOperationId, getPendingTransferOperationId, isAmbiguousTransferError } from './application/transferOperation';
@@ -303,21 +304,6 @@ const getAccountColorStyles = (colorName: string) => {
 export 
 
 // Formatea un número o string con separador de miles (estilo es-CO)
-const formatNumberMask = (value: string | number | undefined | null): string => {
-  if (value === undefined || value === null) return '';
-  const clean = String(value).replace(/\D/g, '');
-  if (!clean) return '';
-  return new Intl.NumberFormat('es-CO', { maximumFractionDigits: 0 }).format(parseFloat(clean));
-};
-
-// Convierte un string formateado con máscara de vuelta a un número limpio
-const parseNumberMask = (value: string | number | undefined | null): number => {
-  if (value === undefined || value === null) return 0;
-  const clean = String(value).replace(/\D/g, '');
-  const parsed = parseFloat(clean);
-  return isNaN(parsed) ? 0 : parsed;
-};
-
 export default function App() {
   // Módulos del Sidebar
   const [activeModule, setActiveModule] = useState<'dashboard' | 'cuentas' | 'consultas' | 'usuario' | 'categorias' | 'presupuestos' | 'ahorros' | 'deudas' | 'suscripciones' | 'estadisticas' | 'reportes'>('dashboard');
