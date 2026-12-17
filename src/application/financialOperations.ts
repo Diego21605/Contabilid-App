@@ -1,6 +1,6 @@
 import { collection, doc, runTransaction, type Firestore } from 'firebase/firestore';
 import { decryptDoc, encryptDoc, requireEncryptionKey } from '../security';
-import { canonicalizeMovement, moneyCents, signedImpact, validateId } from '../domain/movementLifecycle';
+import { canonicalizeDebtFields, canonicalizeMovement, moneyCents, signedImpact, validateId } from '../domain/movementLifecycle';
 import { readAccount, prepareAccountWrites } from './movementLifecycle';
 
 export async function payDebt(db: Firestore, uid: string, rawKey: CryptoKey | null,
@@ -129,8 +129,8 @@ export async function updateLinkedDebt(db: Firestore, uid: string, rawKey: Crypt
       ? { creditLimit: changes.originalDebt, originalDebt: changes.originalDebt }
       : { originalDebt: changes.originalDebt, originalDebtAmount: changes.originalDebt, paidAmount: (original - balance) / 100 };
     const [accountData, debtData] = await Promise.all([
-      encryptDoc({ ...account.data, ...loanFields, saldo: changes.balance, ...(changed ? { ledgerInvalidated: true } : {}) }, key),
-      encryptDoc({ ...debt, ...changes, ...loanFields }, key)
+      encryptDoc(canonicalizeDebtFields({ ...account.data, ...loanFields, saldo: changes.balance, ...(changed ? { ledgerInvalidated: true } : {}) }), key),
+      encryptDoc(canonicalizeDebtFields({ ...debt, ...changes, ...loanFields }), key)
     ]);
     tx.set(account.ref, accountData); tx.set(debtRef, debtData);
   });
