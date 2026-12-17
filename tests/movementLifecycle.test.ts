@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyImpact, canonicalizeMovement, moneyCents, nextStatus, planLifecycle, readMovement, readStatus, signedImpact } from '../src/domain/movementLifecycle.ts';
+import { applyImpact, canonicalizeDebtFields, canonicalizeMovement, moneyCents, nextStatus, planLifecycle, readMovement, readStatus, signedImpact } from '../src/domain/movementLifecycle.ts';
 
 test('encrypted payload after decryption supports bilingual aliases and legacy default', () => {
   assert.deepEqual(readMovement({ monto: 10.25, amount: 10.25, tipo: 'egreso', type: 'expense', accountId: 'a', cuentaId: 'a' }),
@@ -38,6 +38,16 @@ test('invalid/conflicting amount, type, account and status fail closed', () => {
   assert.throws(() => readStatus({ reconciliationStatus: 'pendiente', estadoConciliacion: 'anulado' }));
   assert.throws(() => moneyCents(1.001, 'Monto'));
 });
+test('canonical debt fields merge principal aliases and retain opening payment', () => {
+  const debt = canonicalizeDebtFields({ originalDebt: 120, originalDebtAmount: 120, initialPaid: 10, paidAmount: 30 });
+  assert.equal(debt.originalDebt, 120);
+  assert.equal('originalDebtAmount' in debt, false);
+  assert.equal(debt.initialPaid, 10);
+  assert.equal(debt.paidAmount, 30);
+  assert.equal(debt.schemaVersion, 2);
+  assert.throws(() => canonicalizeDebtFields({ originalDebt: 120, originalDebtAmount: 121 }));
+});
+
 test('state transitions preserve balance for reconciliation, reverse once and reactivate once', () => {
   assert.equal(nextStatus('pendiente'), 'conciliado');
   const reconcile = { kind: 'transition', expected: 'pendiente', target: 'conciliado' } as const;
