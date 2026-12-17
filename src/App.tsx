@@ -15,6 +15,7 @@ import { calculateBudgetBurnRateAndExhaustionDate } from './domain/budgetProject
 import { calculateHistoricalBudgetPerformance } from './domain/historicalBudgetPerformance';
 import { calculatePeriodSpendForCategory } from './domain/budgetPeriodSpending';
 import { calculateAverage12MonthsSpendForCategory } from './domain/averageBudgetSpend';
+import { calculateMonthlySpendForCategory } from './domain/monthlyCategorySpend';
 
 import { getSubcategoriesForCategory } from './domain/categorySubcategories';
 import { accountBalanceDelta, isAccountExpense, isAccountIncome, isFinancialExpense, isFinancialIncome, isInternalTransfer, isOpeningMovement, sumFinancialExpense, sumFinancialIncome } from './domain/financialActivity';
@@ -3102,21 +3103,7 @@ export default function App() {
   };
 
   const getMonthlySpendForCategory = (budgetCategory: string) => {
-    const now = new Date();
-    const yearMonthPrefix = getFinancialMonthKey(now);
-
-    return transactions
-      .filter(tx => {
-        const isExpense = isFinancialExpense(tx);
-        if (!isExpense) return false;
-
-        const txDateStr = getMovementDateKey(tx.fecha, tx.date);
-        const isCurrentMonth = txDateStr.startsWith(yearMonthPrefix);
-        if (!isCurrentMonth) return false;
-
-        return isCategoryMatch(tx.category || (tx as any).categoria || '', budgetCategory);
-      })
-      .reduce((sum, tx) => sum + (tx.amount || (tx as any).monto || 0), 0);
+    return calculateMonthlySpendForCategory(transactions, budgetCategory);
   };
 
   // Obtener consumo según la periodicidad del presupuesto (semanal, quincenal, mensual, anual)
