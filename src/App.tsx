@@ -10,6 +10,7 @@ import { nextStatus, statusOf } from './domain/movementLifecycle';
 import { extractReceipt, type ReceiptOcrResult, validateReceiptImage } from './domain/receiptOcr';
 import { addFinancialDays, differenceInFinancialDays, getFinancialDateKey, getFinancialMonthKey, getFinancialMonthKeyAtOffset, getFinancialWeekStartKey, getMovementDateKey, normalizeUtcTimestamp } from './domain/financialDate';
 import { accountBalanceDelta, isAccountExpense, isAccountIncome, isFinancialExpense, isFinancialIncome, isInternalTransfer, isOpeningMovement, sumFinancialExpense, sumFinancialIncome } from './domain/financialActivity';
+import { getGoalProjectionDetails } from './domain/savingsGoalProjection';
 import jsPDF from 'jspdf';
 import {
   isCreditCardAccount,
@@ -2813,69 +2814,6 @@ export default function App() {
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `usuarios/${currentUser.uid}/presupuestos/${budgetId}`);
     }
-  };
-
-  // Helper para calcular la proyección y fecha estimada de logro de la meta
-  const getGoalProjectionDetails = (goal: any, extraMonthlyAmount: number = 0) => {
-    const target = Number(goal.targetAmount || 0);
-    const current = Number(goal.currentSaved || 0);
-    const remaining = Math.max(0, target - current);
-
-    if (remaining <= 0) {
-      return {
-        isCompleted: true,
-        projectedDateStr: '¡Meta Alcanzada!',
-        monthsLeft: 0,
-        monthlyRate: 0,
-        baseMonthlyRate: 0,
-        freqLabel: goal.autoContributionFrequency === 'semanal' ? 'semanal' : goal.autoContributionFrequency === 'quincenal' ? 'quincenal' : 'mensual'
-      };
-    }
-
-    let baseMonthlyRate = 0;
-    const autoAmount = Number(goal.autoContributionAmount || 0);
-    const freq = goal.autoContributionFrequency || 'quincenal';
-
-    if (goal.autoContributionEnabled !== false && autoAmount > 0) {
-      if (freq === 'semanal') baseMonthlyRate = autoAmount * (52 / 12);
-      else if (freq === 'quincenal') baseMonthlyRate = autoAmount * 2;
-      else baseMonthlyRate = autoAmount;
-    } else {
-      baseMonthlyRate = 100000; // Fallback predeterminado
-    }
-
-    const totalMonthlyRate = baseMonthlyRate + extraMonthlyAmount;
-
-    if (totalMonthlyRate <= 0) {
-      return {
-        isCompleted: false,
-        projectedDateStr: 'Indefinida (sin aportes)',
-        monthsLeft: 999,
-        monthlyRate: 0,
-        baseMonthlyRate,
-        freqLabel: freq === 'semanal' ? 'semanal' : freq === 'quincenal' ? 'quincenal' : 'mensual'
-      };
-    }
-
-    const monthsLeft = remaining / totalMonthlyRate;
-    const today = new Date();
-    const targetDate = new Date(today.getTime() + monthsLeft * 30.4375 * 24 * 60 * 60 * 1000);
-
-    const dateFormatted = targetDate.toLocaleDateString('es-CO', {
-      day: 'numeric',
-      month: 'long',
-      year: 'numeric',
-      timeZone: 'America/Bogota'
-    });
-
-    return {
-      isCompleted: false,
-      projectedDateStr: dateFormatted,
-      monthsLeft: Math.ceil(monthsLeft),
-      monthlyRate: totalMonthlyRate,
-      baseMonthlyRate,
-      freqLabel: freq === 'semanal' ? 'semanal' : freq === 'quincenal' ? 'quincenal' : 'mensual'
-    };
   };
 
   // Registrar el aporte como traslado interno desde una cuenta disponible.
