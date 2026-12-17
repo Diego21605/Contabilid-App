@@ -102,3 +102,10 @@ export const getCategoryDetails = (category: string) => {
 
   return { emoji: '📦', name: category, color: 'from-slate-400 to-slate-600', textCol: 'text-slate-400', bgCol: 'bg-slate-500/10 border-slate-500/20' };
 };
+
+/** Compare categories using the same canonical display name used by budget matching. */
+export const isCategoryMatch = (txCategory: string, budgetCategory: string): boolean => {
+  const txName = getCategoryDetails(txCategory).name.toLowerCase().trim();
+  const budgetName = getCategoryDetails(budgetCategory).name.toLowerCase().trim();
+  return txName === budgetName;
+};

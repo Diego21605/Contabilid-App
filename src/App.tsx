@@ -10,8 +10,8 @@ import { nextStatus, statusOf } from './domain/movementLifecycle';
 import { extractReceipt, type ReceiptOcrResult, validateReceiptImage } from './domain/receiptOcr';
 import { addFinancialDays, differenceInFinancialDays, getFinancialDateKey, getFinancialMonthKey, getFinancialMonthKeyAtOffset, getFinancialWeekStartKey, getMovementDateKey, normalizeUtcTimestamp } from './domain/financialDate';
 import { calculateDaysLeft, formatDateDisplay, formatDueDateSpanish } from './domain/financialDateDisplay';
-import { suggestCategoryColorAndEmoji } from './domain/categoryPresentation';
-import { getCategoryDetails } from './domain/categoryPresentation';
+import { getCategoryDetails, isCategoryMatch, suggestCategoryColorAndEmoji } from './domain/categoryPresentation';
+
 import { getSubcategoriesForCategory } from './domain/categorySubcategories';
 import { accountBalanceDelta, isAccountExpense, isAccountIncome, isFinancialExpense, isFinancialIncome, isInternalTransfer, isOpeningMovement, sumFinancialExpense, sumFinancialIncome } from './domain/financialActivity';
 import { getGoalProjectionDetails } from './domain/savingsGoalProjection';
@@ -3095,12 +3095,6 @@ export default function App() {
     } finally {
       setUserProfileLoading(false);
     }
-  };
-
-  const isCategoryMatch = (txCategory: string, budgetCategory: string) => {
-    const txName = getCategoryDetails(txCategory).name.toLowerCase().trim();
-    const budgetName = getCategoryDetails(budgetCategory).name.toLowerCase().trim();
-    return txName === budgetName;
   };
 
   const getMonthlySpendForCategory = (budgetCategory: string) => {

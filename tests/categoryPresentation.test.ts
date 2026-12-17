@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getCategoryDetails, suggestCategoryColorAndEmoji } from '../src/domain/categoryPresentation';
+import { getCategoryDetails, isCategoryMatch, suggestCategoryColorAndEmoji } from '../src/domain/categoryPresentation';
 
 test('income category suggestions preserve keyword priority and defaults', () => {
   assert.deepEqual(suggestCategoryColorAndEmoji('  SALARIO  ', 'income'), { color: '#10b981', emoji: '💰' });
@@ -52,4 +52,14 @@ test('category details preserve generic emoji category names', () => {
     textCol: 'text-indigo-400',
     bgCol: 'bg-indigo-500/10 border-indigo-500/20'
   });
+});
+
+test('category matching treats equivalent aliases as the same budget category', () => {
+  assert.equal(isCategoryMatch('Comida', '🍔 Alimentación'), true);
+  assert.equal(isCategoryMatch('Transporte', 'Casa'), false);
+});
+
+test('category matching preserves case, whitespace, and fallback normalization', () => {
+  assert.equal(isCategoryMatch(' etiqueta nueva ', 'ETIQUETA NUEVA'), true);
+  assert.equal(isCategoryMatch('', 'Otros'), true);
 });
