@@ -1,6 +1,6 @@
 import { collection, doc, getDocFromServer, getDocsFromServer, query, where, runTransaction, writeBatch, type Firestore, type DocumentData } from 'firebase/firestore';
 import { decryptDoc, encryptDoc, requireEncryptionKey } from '../security';
-import { moneyCents, readMovement, readStatus, signedImpact, validateId } from '../domain/movementLifecycle';
+import { canonicalizeMovement, moneyCents, readMovement, readStatus, signedImpact, validateId } from '../domain/movementLifecycle';
 import { isCreditCardAccount } from '../utils/financialDomain';
 import { isOpeningMovement } from '../domain/financialActivity';
 
@@ -44,9 +44,9 @@ export async function createAccountWithOpening(db: Firestore, uid: string, rawKe
   const batch = writeBatch(db);
   batch.set(ref, accountData);
   if (debtRef && linkedDebt) batch.set(debtRef, await encryptDoc({ ...linkedDebt, ...loanFields, accountId: ref.id, balance: balance / 100 }, key));
-  if (movementRef && openingMovement) batch.set(movementRef, await encryptDoc({ ...openingMovement,
+  if (movementRef && openingMovement) batch.set(movementRef, await encryptDoc(canonicalizeMovement({ ...openingMovement,
     tipo: 'apertura', type: 'opening', movementKind: 'opening', accountId: ref.id, cuentaId: ref.id,
-    openingBalance: balance / 100, isOpening: true, reconciliationStatus: 'conciliado', estadoConciliacion: 'conciliado' }, key));
+    openingBalance: balance / 100, isOpening: true, reconciliationStatus: 'conciliado', estadoConciliacion: 'conciliado' }), key));
   await batch.commit();
   return ref.id;
 }
