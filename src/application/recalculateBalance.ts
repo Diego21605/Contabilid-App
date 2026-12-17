@@ -22,6 +22,15 @@ function readOpeningMovement(data: DocumentData) {
 export async function createAccountWithOpening(db: Firestore, uid: string, rawKey: CryptoKey | null,
   data: DocumentData, linkedDebt: DocumentData | null, openingMovement: DocumentData | null) {
   const key = requireEncryptionKey(rawKey);
+  // Validate numeric fields before encrypting or writing either document.
+  for (const record of [data, linkedDebt]) {
+    if (!record) continue;
+    for (const field of ['creditLimit', 'initialDebt', 'originalDebt', 'originalDebtAmount', 'paidAmount', 'initialPaid', 'balance', 'minPayment', 'interestRate', 'interestPaidYear']) {
+      if (record[field] != null && !Number.isFinite(record[field])) {
+        throw new Error('Campo financiero inválido: ' + field + '.');
+      }
+    }
+  }
   const balance = moneyCents(data.saldo, 'Apertura');
   const loan = data.tipo === 'deuda' && !isCreditCardAccount(data);
   if (data.tipo !== 'credito' && data.tipo !== 'deuda') throw new Error('Tipo de cuenta inválido.');

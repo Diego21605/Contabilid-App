@@ -7,6 +7,7 @@ export interface AccountData {
   id?: string;
   nombre?: string;
   alias?: string;
+  debtId?: string;
   tipo?: 'credito' | 'deuda' | string;
   subtipo?: 'disponible' | 'ahorros' | 'tarjeta_credito' | 'deudas' | string;
   saldo: number;
@@ -18,6 +19,15 @@ export interface AccountData {
   initialPaid?: number;
   isCreditCard?: boolean;
   icono?: string;
+}
+
+/** Debt fields used by the financial summary, including historical aliases. */
+export interface DebtData {
+  id?: string;
+  accountId?: string;
+  balance?: number;
+  remainingAmount?: number;
+  saldoPendiente?: number;
 }
 
 export interface CreditCardMetrics {
@@ -37,7 +47,7 @@ export interface LoanMetrics {
 /**
  * Determines whether an account is a Credit Card.
  */
-export const isCreditCardAccount = (account: any): boolean => {
+export const isCreditCardAccount = (account: Partial<AccountData> | null | undefined): boolean => {
   if (!account) return false;
   return (
     account.isCreditCard === true ||
@@ -51,7 +61,7 @@ export const isCreditCardAccount = (account: any): boolean => {
 /**
  * Determines whether an account is a Loan or Debt account.
  */
-export const isLoanAccount = (account: any): boolean => {
+export const isLoanAccount = (account: Partial<AccountData> | null | undefined): boolean => {
   if (!account) return false;
   if (isCreditCardAccount(account)) return false;
   return (
@@ -69,7 +79,7 @@ export const isLoanAccount = (account: any): boolean => {
  * - availableCredit = creditLimit - usedCredit (Cupo Disponible)
  * - usedPercentage = (usedCredit / creditLimit) * 100
  */
-export const getCreditCardMetrics = (account: any): CreditCardMetrics => {
+export const getCreditCardMetrics = (account: Partial<AccountData> | null | undefined): CreditCardMetrics => {
   const creditLimit = Math.max(0, Number(account?.creditLimit || 0));
   const usedCredit = Math.max(0, Number(account?.saldo || 0));
   const availableCredit = Math.max(0, creditLimit - usedCredit);
@@ -90,7 +100,7 @@ export const getCreditCardMetrics = (account: any): CreditCardMetrics => {
  * - outstandingBalance = originalDebt - paidAmount (Saldo pendiente)
  * - paidPercentage = (paidAmount / originalDebt) * 100
  */
-export const getLoanMetrics = (account: any): LoanMetrics => {
+export const getLoanMetrics = (account: Partial<AccountData> | null | undefined): LoanMetrics => {
   const outstandingBalance = Math.max(0, Number(account?.saldo || 0));
   let originalDebt = Number(account?.originalDebtAmount || account?.originalDebt || 0);
   let paidAmount = Number(account?.paidAmount || account?.initialPaid || 0);
@@ -122,6 +132,9 @@ export const validateCreditCardCreation = (
   creditLimit: number,
   initialDebt: number = 0
 ): { valid: boolean; error?: string; availableCredit?: number } => {
+  if (!Number.isFinite(creditLimit) || !Number.isFinite(initialDebt)) {
+    return { valid: false, error: 'El cupo y la deuda deben ser números finitos.' };
+  }
   if (creditLimit <= 0) {
     return { valid: false, error: 'El cupo total debe ser mayor que cero.' };
   }
@@ -142,6 +155,9 @@ export const validateLoanCreation = (
   originalDebtAmount: number,
   paidAmount: number = 0
 ): { valid: boolean; error?: string; outstandingBalance?: number } => {
+  if (!Number.isFinite(originalDebtAmount) || !Number.isFinite(paidAmount)) {
+    return { valid: false, error: 'El valor de la deuda y el pago deben ser números finitos.' };
+  }
   if (originalDebtAmount <= 0) {
     return { valid: false, error: 'El valor total de la deuda debe ser mayor que cero.' };
   }
@@ -248,7 +264,7 @@ export const calculateLoanMovement = (
  * Pasivos: Credit Card current debts + Loan outstanding balances
  * Patrimonio Neto = Activos - Pasivos
  */
-export const calculateFinancialSummary = (accounts: any[], debts?: any[]) => {
+export const calculateFinancialSummary = (accounts: AccountData[], debts?: DebtData[]) => {
   let totalActivos = 0;
   let totalPasivos = 0;
 
@@ -271,7 +287,8 @@ export const calculateFinancialSummary = (accounts: any[], debts?: any[]) => {
   // If separate debts array is provided and account not already counted
   if (debts && debts.length > 0) {
     debts.forEach(d => {
-      const alreadyInAccounts = (accounts || []).some(a => a.debtId === d.id || a.id === d.accountId);
+      const alreadyInAccounts = (accounts || []).some(a =>
+        (Boolean(d.id) && a.debtId === d.id) || (Boolean(d.accountId) && a.id === d.accountId));
       if (!alreadyInAccounts) {
         totalPasivos += Math.max(0, Number(d.balance || d.remainingAmount || d.saldoPendiente || 0));
       }

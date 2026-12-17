@@ -10,7 +10,7 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
-    "test:integration": "tsx --test tests/integration/backupRestore.test.ts tests/integration/legacyDataMigration.test.ts tests/integration/recurringMovement.test.ts tests/integration/subscriptionRepository.test.ts",
+    "test:integration": "tsx --test tests/integration/backupRestore.test.ts tests/integration/financialValidation.test.ts tests/integration/legacyDataMigration.test.ts tests/integration/recurringMovement.test.ts tests/integration/subscriptionRepository.test.ts",
     "test:emulator": "npx --yes firebase-tools@14.27.0 emulators:exec --project demo-contabilid-app --only auth,firestore \"npm run test:integration\" && npx --yes firebase-tools@14.27.0 emulators:exec --project demo-contabilid-app --config tests/fixtures/transfer-commit-failure/firebase.json --only auth,firestore \"npm run test:integration:transfer-failure\"",
     "test:integration:transfer-failure": "tsx --test tests/integration/transferCommitFailure.test.ts"
   },

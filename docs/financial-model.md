@@ -22,6 +22,8 @@ El resumen patrimonial separa activos y pasivos:
 - El saldo de tarjetas y préstamos conserva su clasificación propia como deuda.
 - Cuando una cuenta y una entrada de la colección `deudas` representan la misma obligación, se cuenta una sola vez.
 
+El resumen usa `AccountData` y `DebtData` para tipar los campos de cuenta y deuda. Los alias históricos de saldo de deuda siguen disponibles. Las validaciones de creación rechazan valores no finitos y la escritura de nuevas cuentas comprueba los campos financieros numéricos antes de persistir.
+
 La regresión BUG-017 valida, por ejemplo, que una cuenta con saldo -200.000 reste 200.000 al patrimonio neto.
 
 ## Movimientos y operaciones vinculadas
