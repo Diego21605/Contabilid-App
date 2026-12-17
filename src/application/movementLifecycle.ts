@@ -1,7 +1,7 @@
 import { collection, doc, runTransaction, type Firestore, type Transaction, type DocumentData, type DocumentReference } from 'firebase/firestore';
 import { decryptDoc, encryptDoc, requireEncryptionKey } from '../security';
 import { isCreditCardAccount } from '../utils/financialDomain';
-import { applyImpact, canonicalizeMovement, moneyCents, planLifecycle, readMovement, signedImpact, validateId, type AccountImpact, type MovementAction, type MovementRecord } from '../domain/movementLifecycle';
+import { applyImpact, canonicalizeDebtFields, canonicalizeMovement, moneyCents, planLifecycle, readMovement, signedImpact, validateId, type AccountImpact, type MovementAction, type MovementRecord } from '../domain/movementLifecycle';
 
 type Ref = DocumentReference<DocumentData>;
 type LinkedAccount = {
@@ -65,12 +65,12 @@ export async function prepareAccountWrites(account: LinkedAccount, impact: Accou
   const patch = applyImpact(account.balance, account.original, impact, factor, account.creditLimit);
   const { saldo, ...capital } = patch;
   const writes: { ref: Ref; data: DocumentData }[] = [
-    { ref: account.ref, data: await encryptDoc({ ...account.data, ...patch, ...ledgerCountPatch(account.data, countDelta) }, key) },
+    { ref: account.ref, data: await encryptDoc(canonicalizeDebtFields({ ...account.data, ...patch, ...ledgerCountPatch(account.data, countDelta) }), key) },
   ];
   if (account.debt) {
     const interest = moneyCents(account.debt.data.interestPaidYear ?? 0, 'Intereses pagados') + interestDelta;
     if (!Number.isSafeInteger(interest) || interest < 0) throw new Error('Intereses pagados inconsistentes.');
-    writes.push({ ref: account.debt.ref, data: await encryptDoc({ ...account.debt.data, ...capital, balance: saldo, ...(interestDelta ? { interestPaidYear: interest / 100 } : {}) }, key) });
+    writes.push({ ref: account.debt.ref, data: await encryptDoc(canonicalizeDebtFields({ ...account.debt.data, ...capital, balance: saldo, ...(interestDelta ? { interestPaidYear: interest / 100 } : {}) }), key) });
   } else if (interestDelta) throw new Error('Intereses sin deuda vinculada.');
   return { writes, after: saldo };
 }
