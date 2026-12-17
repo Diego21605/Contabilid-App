@@ -103,7 +103,7 @@ export function canonicalizeMovement(movement: MovementRecord): MovementRecord {
     throw new Error('Estados de conciliación inconsistentes.');
   }
   const status = movement.reconciliationStatus ?? movement.estadoConciliacion;
-  if (status != null) canonical.reconciliationStatus = status;
+  if (status != null) canonical.reconciliationStatus = statusOf(status);
   delete canonical.amount;
   delete canonical.type;
   delete canonical.estadoConciliacion;
