@@ -1,5 +1,19 @@
 @import "tailwindcss";
 
+@theme inline {
+  --color-outflow: var(--outflow);
+}
+
+:root {
+  --outflow: #a5b4c8;
+  --secondary-text: #a5b4c8;
+}
+
+.theme-light {
+  --outflow: #475569;
+  --secondary-text: #475569;
+}
+
 /* Custom Scrollbar Styles */
 ::-webkit-scrollbar {
   width: 6px;
@@ -127,7 +141,7 @@
 
 .theme-light .text-slate-500,
 .theme-light .text-slate-600 {
-  color: #64748b !important;
+  color: #475569 !important;
 }
 
 .theme-light .text-slate-700 {
@@ -177,7 +191,7 @@
 }
 
 .theme-light .text-emerald-400 {
-  color: #059669 !important;
+  color: #047857 !important;
 }
 
 .theme-light .text-red-400,
@@ -186,7 +200,7 @@
 }
 
 .theme-light .text-amber-400 {
-  color: #d97706 !important;
+  color: #92400e !important;
 }
 
 .theme-light .text-indigo-400 {
@@ -219,3 +233,53 @@
   border: 1px solid rgba(0, 0, 0, 0.06) !important;
 }
 
+
+/* Quiet secondary labels remain readable on dark surfaces. */
+.theme-dark .text-slate-500:not(:hover):not(:focus-visible),
+.theme-dark .text-slate-600:not(:hover):not(:focus-visible),
+.theme-light .text-slate-500:not(:hover):not(:focus-visible),
+.theme-light .text-slate-600:not(:hover):not(:focus-visible) {
+  color: var(--secondary-text);
+}
+
+/* Keep semantic status text readable on light surfaces. */
+.theme-light .text-red-300,
+.theme-light .text-red-400 {
+  color: #b91c1c !important;
+}
+
+.theme-light .text-rose-300,
+.theme-light .text-rose-400 {
+  color: #be123c !important;
+}
+
+.theme-light .text-amber-300,
+.theme-light .text-amber-400,
+.theme-light .text-yellow-400 {
+  color: #92400e !important;
+}
+
+.theme-light .text-sky-400 {
+  color: #0369a1 !important;
+}
+
+/* Filled actions use a darker green on light surfaces. */
+.theme-light .bg-emerald-500 {
+  background-color: #047857 !important;
+  color: #ffffff !important;
+}
+
+.theme-light .hover\:bg-emerald-400:hover,
+.theme-light .hover\:bg-emerald-600:hover {
+  background-color: #065f46 !important;
+}
+
+.theme-light .bg-red-500,
+.theme-light .bg-rose-500 {
+  background-color: #b91c1c !important;
+  color: #ffffff !important;
+}
+
+.theme-light .bg-amber-500 {
+  color: #0f172a !important;
+}
