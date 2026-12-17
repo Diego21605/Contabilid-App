@@ -14,6 +14,7 @@ import { getCategoryDetails, isCategoryMatch, suggestCategoryColorAndEmoji } fro
 import { calculateBudgetBurnRateAndExhaustionDate } from './domain/budgetProjection';
 import { calculateHistoricalBudgetPerformance } from './domain/historicalBudgetPerformance';
 import { calculatePeriodSpendForCategory } from './domain/budgetPeriodSpending';
+import { calculateAverage12MonthsSpendForCategory } from './domain/averageBudgetSpend';
 
 import { getSubcategoriesForCategory } from './domain/categorySubcategories';
 import { accountBalanceDelta, isAccountExpense, isAccountIncome, isFinancialExpense, isFinancialIncome, isInternalTransfer, isOpeningMovement, sumFinancialExpense, sumFinancialIncome } from './domain/financialActivity';
@@ -3125,29 +3126,7 @@ export default function App() {
 
   // Calcular promedio de los últimos 12 meses para presupuesto sugerido
   const getAverage12MonthsSpendForCategory = (budgetCategory: string) => {
-    if (!transactions || transactions.length === 0) return 0;
-    const now = new Date();
-    const twelveMonthsAgo = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
-
-    const matchingTxs = transactions.filter(tx => {
-      const isExpense = isFinancialExpense(tx);
-      if (!isExpense) return false;
-
-      const txDateKey = getMovementDateKey(tx.fecha, tx.date);
-      const lowerDateKey = getFinancialDateKey(twelveMonthsAgo);
-      const todayDateKey = getFinancialDateKey(now);
-      if (!txDateKey || txDateKey < lowerDateKey || txDateKey > todayDateKey) return false;
-
-      return isCategoryMatch(tx.category || (tx as any).categoria || '', budgetCategory);
-    });
-
-    const totalSpend = matchingTxs.reduce((sum, tx) => sum + (tx.amount || (tx as any).monto || 0), 0);
-    
-    // Meses con actividad
-    const monthKeys = new Set(matchingTxs.map(tx => getMovementDateKey(tx.fecha, tx.date).slice(0, 7)));
-
-    const monthsCount = Math.max(1, Math.min(12, monthKeys.size || 12));
-    return Math.round(totalSpend / monthsCount);
+    return calculateAverage12MonthsSpendForCategory(transactions, budgetCategory);
   };
 
   // Calcular ritmo de gasto y proyección de fecha de agotamiento
