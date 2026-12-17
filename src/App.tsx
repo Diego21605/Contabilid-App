@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { formatNumberMask, parseNumberMask } from './domain/numberMask';
 import { transferFunds } from './application/transferFunds';
+import { setFinancialAccountArchived } from './application/financialEntityArchive';
 import { BACKUP_COLLECTIONS } from './application/backupEncryption';
 import { clearPendingTransferOperationId, getPendingTransferOperationId, isAmbiguousTransferError } from './application/transferOperation';
 import { mutateMovement, recordAccountMovement, recordRecurringAccountMovement } from './application/movementLifecycle';
@@ -476,7 +477,8 @@ export default function App() {
   // Presupuestos, Metas de Ahorro y Deudas en base de datos
   const [dbBudgets, setDbBudgets] = useState<any[]>([]);
   const [dbSavingsGoals, setDbSavingsGoals] = useState<any[]>([]);
-  const [dbDebts, setDbDebts] = useState<any[]>([]);
+  const [allDebts, setDbDebts] = useState<any[]>([]);
+  const dbDebts = useMemo(() => allDebts.filter(d => !d.archived), [allDebts]);
 
   // Estados de formularios de Presupuestos
   const [newBudgetCategory, setNewBudgetCategory] = useState('');
@@ -731,7 +733,9 @@ export default function App() {
   // Plantillas de accesos rápidos (Favoritos)
   const [quickFavorites, setQuickFavorites] = useState<{ id: string; title: string; emoji: string; amount: number; category: string; type: 'income' | 'expense'; tags?: string[]; locationName?: string }[]>([]);
 
-  const [accounts, setAccounts] = useState<any[]>([]);
+  const [allAccounts, setAccounts] = useState<any[]>([]);
+  const accounts = useMemo(() => allAccounts.filter(a => !a.archived), [allAccounts]);
+  const [showArchivedAccounts, setShowArchivedAccounts] = useState(false);
   const [loginLogoError, setLoginLogoError] = useState(false);
   const [sidebarLogoError, setSidebarLogoError] = useState(false);
 
@@ -1093,7 +1097,7 @@ export default function App() {
     <Cell><Data ss:Type="String">TIPO</Data></Cell>
     <Cell><Data ss:Type="String">SALDO DISPONIBLE</Data></Cell>
    </Row>
-   ${accounts.map(a => `
+   ${allAccounts.map(a => `
    <Row>
     <Cell><Data ss:Type="String">${(a.alias || a.nombre || '').replace(/&/g, '&amp;')}</Data></Cell>
     <Cell><Data ss:Type="String">${a.tipo || ''}</Data></Cell>
@@ -1109,7 +1113,7 @@ export default function App() {
     <Cell><Data ss:Type="String">CUOTA MENSUAL</Data></Cell>
     <Cell><Data ss:Type="String">TASA INTERÉS %</Data></Cell>
    </Row>
-   ${dbDebts.map(d => `
+   ${allDebts.map(d => `
    <Row>
     <Cell><Data ss:Type="String">${(d.creditorName || d.nombre || '').replace(/&/g, '&amp;')}</Data></Cell>
     <Cell><Data ss:Type="Number">${d.remainingAmount || d.saldoPendiente || 0}</Data></Cell>
@@ -1321,15 +1325,10 @@ export default function App() {
 
   // Autoseleccionar la primera cuenta cuando se carguen las cuentas en el Dashboard
   useEffect(() => {
-    if (accounts.length > 0) {
-      if (!txAccountId) setTxAccountId(accounts[0].id);
-      if (!newTxAccountId) setNewTxAccountId(accounts[0].id);
-      if (!newTxTargetAccountId && accounts.length > 1) {
-        setNewTxTargetAccountId(accounts[1].id);
-      } else if (!newTxTargetAccountId && accounts.length > 0) {
-        setNewTxTargetAccountId(accounts[0].id);
-      }
-    }
+    const exists = (id: string) => accounts.some(a => a.id === id);
+    if (!exists(txAccountId)) setTxAccountId(accounts[0]?.id || '');
+    if (!exists(newTxAccountId)) setNewTxAccountId(accounts[0]?.id || '');
+    if (!exists(newTxTargetAccountId)) setNewTxTargetAccountId(accounts[1]?.id || accounts[0]?.id || '');
   }, [accounts, txAccountId, newTxAccountId, newTxTargetAccountId]);
 
   // Estado de Copiar Código
@@ -1902,6 +1901,8 @@ export default function App() {
           }
           return {
             id: doc.id,
+            accountId: data?.accountId || '',
+            archived: data?.archived === true,
             name: data?.name || '',
             balance: Number(data?.balance || 0),
             originalDebt: data?.originalDebt !== undefined ? Number(data.originalDebt) : Number(data?.balance || 0),
@@ -1955,6 +1956,7 @@ export default function App() {
 
           return {
             id: doc.id,
+            archived: data?.archived === true,
             nombre: data?.nombre || 'Cuenta sin nombre',
             tipo: data?.tipo || 'credito',
             saldo: Number(data?.saldo || 0),
@@ -2919,23 +2921,13 @@ export default function App() {
   };
 
   // Eliminar deuda de Firestore
-  const handleDeleteDebt = async (debtId: string) => {
-    if (!currentUser) return;
-    if (!confirm('¿Estás seguro de que deseas eliminar esta deudas? Se eliminará la cuenta bancaria vinculada para mantener la concordancia.')) return;
-    try {
-      const docRef = doc(db, 'usuarios', currentUser.uid, 'deudas', debtId);
-      const debtSnap = await getDocFromServer(docRef);
-      if (debtSnap.exists()) {
-        const debtData = debtSnap.data();
-        if (debtData.accountId) {
-          const accRef = doc(db, 'usuarios', currentUser.uid, 'cuentas', debtData.accountId);
-          await deleteDoc(accRef);
-        }
-      }
-      await deleteDoc(docRef);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `usuarios/${currentUser.uid}/deudas/${debtId}`);
+  const handleArchiveDebt = async (debtId: string) => {
+    const account = allAccounts.find(a => a.debtId === debtId);
+    if (!account) {
+      toast.error('La deuda no tiene una cuenta vinculada verificable. Requiere conciliación.');
+      return;
     }
+    await handleArchiveAccount(account.id, true);
   };
 
   // Crear suscripciones en Firestore
@@ -3267,35 +3259,17 @@ export default function App() {
   };
 
   // Eliminar una cuenta de Firestore
-  const handleDeleteAccount = async (accountId: string) => {
+  const handleArchiveAccount = async (accountId: string, archived: boolean) => {
     if (!currentUser) return;
-    if (!confirm('¿Estás seguro de que deseas eliminar esta cuenta? Los movimientos históricos se conservarán pero la cuenta desaparecerá y se eliminará la obligación de deudas asociada si existe.')) return;
+    if (!confirm(archived
+      ? '¿Archivar esta cuenta y su deuda vinculada? Debe tener saldo cero. El historial se conservará.'
+      : '¿Restaurar esta cuenta y su deuda vinculada?')) return;
     try {
-      const accRef = doc(db, 'usuarios', currentUser.uid, 'cuentas', accountId);
-      const accSnap = await getDocFromServer(accRef);
-      if (accSnap.exists()) {
-        const accData = accSnap.data();
-        if (accData.debtId) {
-          const debtRef = doc(db, 'usuarios', currentUser.uid, 'deudas', accData.debtId);
-          await deleteDoc(debtRef);
-        } else if (accData.tipo === 'deuda') {
-          const debtsRef = collection(db, 'usuarios', currentUser.uid, 'deudas');
-          const q = query(debtsRef, where('accountId', '==', accountId));
-          const qSnap = await getDocsFromServer(q);
-          if (!qSnap.empty) {
-            for (const dDoc of qSnap.docs) {
-              await deleteDoc(doc(db, 'usuarios', currentUser.uid, 'deudas', dDoc.id));
-            }
-          }
-        }
-      }
-      await deleteDoc(accRef);
-      if (selectedAccountId === accountId) {
-        setSelectedAccountId(null);
-      }
-    } catch (err) {
-      console.error("Error deleting account:", err);
-      handleFirestoreError(err, OperationType.DELETE, `usuarios/${currentUser.uid}/cuentas/${accountId}`);
+      await setFinancialAccountArchived(db, currentUser.uid, encryptionKey, accountId, archived);
+      if (archived && selectedAccountId === accountId) setSelectedAccountId(null);
+      toast.success(archived ? 'Cuenta archivada. Historial conservado.' : 'Cuenta restaurada.');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'No se pudo actualizar la cuenta.');
     }
   };
 
@@ -6600,7 +6574,7 @@ export default function App() {
                                 {transactions.slice(0, 5).map((tx) => {
                                   // Buscar nombre de cuenta
                                   const txAccId = (tx as any).accountId || (tx as any).cuentaId;
-                                  const matchedAcc = accounts.find(a => a.id === txAccId);
+                                  const matchedAcc = allAccounts.find(a => a.id === txAccId);
                                   const isOpening = isOpeningMovement(tx);
                                   const isTransfer = isInternalTransfer(tx);
                                   return (
@@ -6680,6 +6654,27 @@ export default function App() {
                         </button>
                       </div>
 
+                      <button type="button" onClick={() => setShowArchivedAccounts(!showArchivedAccounts)}
+                        className="text-xs text-slate-300 hover:text-white text-left flex items-center gap-2">
+                        <Archive className="w-4 h-4" /> {showArchivedAccounts ? 'Ocultar archivadas' : 'Ver cuentas archivadas'}
+                      </button>
+                      {showArchivedAccounts && (
+                        <div className="flex flex-col gap-2 rounded-xl border border-white/10 p-3">
+                          {allAccounts.filter(a => a.archived).length === 0 && (
+                            <p className="text-xs text-slate-400">No hay cuentas archivadas.</p>
+                          )}
+                          {allAccounts.filter(a => a.archived).map(a => (
+                            <div key={a.id} className="flex items-center justify-between gap-2 text-xs text-slate-300">
+                              <span>{a.alias || a.nombre}</span>
+                              <button type="button" onClick={() => handleArchiveAccount(a.id, false)}
+                                className="flex items-center gap-1 text-emerald-400 hover:text-emerald-300">
+                                <ArchiveRestore className="w-4 h-4" /> Restaurar
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
                       {/* Grid de Cuentas */}
                       <div className="flex flex-col gap-3">
                         {accounts.length === 0 ? (
@@ -6736,12 +6731,12 @@ export default function App() {
                                      <button
                                        onClick={(e) => {
                                          e.stopPropagation();
-                                         handleDeleteAccount(acc.id);
+                                         handleArchiveAccount(acc.id, true);
                                        }}
                                        className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg opacity-0 group-hover:opacity-100 transition-all cursor-pointer"
-                                       title="Eliminar Cuenta"
+                                       title="Archivar cuenta"
                                      >
-                                       <Trash2 className="w-3.5 h-3.5" />
+                                       <Archive className="w-3.5 h-3.5" />
                                      </button>
                                    </div>
                                  </div>
@@ -7407,7 +7402,7 @@ export default function App() {
                         ) : (
                           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
                             {dbAutomaticDebits.map((debit) => {
-                              const acc = accounts.find(a => a.id === debit.accountId);
+                              const acc = allAccounts.find(a => a.id === debit.accountId);
                               const hasInsufficientFunds = debit.active && acc && acc.saldo < debit.amount;
                               const isExecutedThisMonth = debit.lastExecutedDate === getFinancialMonthKey(new Date());
 
@@ -7681,8 +7676,8 @@ export default function App() {
                             className="w-full bg-slate-950/40 border border-white/10 rounded-xl py-2 px-3 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
                           >
                             <option value="ALL">Todas las Cuentas</option>
-                            {accounts.map(a => (
-                              <option key={a.id} value={a.id}>{a.alias || a.nombre}</option>
+                            {allAccounts.map(a => (
+                              <option key={a.id} value={a.id}>{a.alias || a.nombre}{a.archived ? ' (archivada)' : ''}</option>
                             ))}
                           </select>
                         </div>
@@ -7878,7 +7873,7 @@ export default function App() {
                                                 const isOpening = isOpeningMovement(tx);
                                                 const isTransfer = isInternalTransfer(tx);
                                                 const isIncome = tx.type === 'income' || tx.tipo === 'ingreso';
-                                                const accObj = accounts.find(a => a.id === (tx.accountId || tx.cuentaId));
+                                                const accObj = allAccounts.find(a => a.id === (tx.accountId || tx.cuentaId));
                                                 const reconStatus = tx.reconciliationStatus || tx.estadoConciliacion || 'conciliado';
                                                 const attachSrc = tx.attachment || tx.adjunto;
 
@@ -8035,7 +8030,7 @@ export default function App() {
                                         const isOpening = isOpeningMovement(tx);
                                         const isTransfer = isInternalTransfer(tx);
                                         const isIncome = tx.type === 'income' || tx.tipo === 'ingreso';
-                                        const accObj = accounts.find(a => a.id === (tx.accountId || tx.cuentaId));
+                                        const accObj = allAccounts.find(a => a.id === (tx.accountId || tx.cuentaId));
                                         const reconStatus = tx.reconciliationStatus || tx.estadoConciliacion || 'conciliado';
                                         const attachSrc = tx.attachment || tx.adjunto;
 
@@ -8144,7 +8139,7 @@ export default function App() {
                                   items: []
                                 };
                               }
-                              const account = accounts.find(a => a.id === (tx.accountId || tx.cuentaId));
+                              const account = allAccounts.find(a => a.id === (tx.accountId || tx.cuentaId));
                               const signed = accountBalanceDelta(tx, account?.tipo === 'deuda' ? 'deuda' : 'credito');
                               acc[locKey].total += signed;
                               acc[locKey].count += 1;
@@ -9196,11 +9191,11 @@ export default function App() {
                                     </button>
                                     <button
                                       type="button"
-                                      onClick={() => handleDeleteDebt(debt.id)}
+                                      onClick={() => handleArchiveDebt(debt.id)}
                                       className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 cursor-pointer"
-                                      title="Eliminar deuda"
+                                      title="Archivar deuda"
                                     >
-                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <Archive className="w-3.5 h-3.5" />
                                     </button>
                                   </div>
                                 </div>

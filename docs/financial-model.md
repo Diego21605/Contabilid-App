@@ -26,6 +26,12 @@ El resumen usa `AccountData` y `DebtData` para tipar los campos de cuenta y deud
 
 La regresión BUG-017 valida, por ejemplo, que una cuenta con saldo -200.000 reste 200.000 al patrimonio neto.
 
+## Archivado de cuentas y deudas
+
+Las cuentas se archivan con saldo cero. Las deudas vinculadas se archivan y restauran en la misma transacción. El historial y sus identificadores se conservan para consultas y reportes.
+
+Antes de archivar, pausa los débitos automáticos activos asociados. Las operaciones financieras comprueban el estado de la cuenta al escribir; para operar sobre una cuenta archivada se debe restaurar primero. Las vinculaciones inconsistentes requieren conciliación manual.
+
 ## Movimientos y operaciones vinculadas
 
 Los servicios de aplicación coordinan la escritura de movimientos con el cambio de saldo de la cuenta. Las operaciones con varias entidades deben ser atómicas:

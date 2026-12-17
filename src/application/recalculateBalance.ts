@@ -186,6 +186,7 @@ export async function previewBalance(db: Firestore, uid: string, rawKey: CryptoK
 export async function applyBalancePreview(db: Firestore, uid: string, rawKey: CryptoKey | null, id: string, fingerprint: string) {
   const key = requireEncryptionKey(rawKey);
   const preview = await fetchPreview(db, uid, id, key);
+  if (preview.account.archived === true) throw new Error('Restaura la cuenta antes de conciliar su saldo.');
   if (!preview.result.canApply) throw new Error('Historial anterior no verificable; la vista es solo informativa.');
   if (preview.fingerprint !== fingerprint) throw new Error('Los datos cambiaron; genera otra vista previa.');
   const auditRef = doc(collection(db, 'usuarios', uid, 'historial_movimientos'));
