@@ -9,6 +9,7 @@ import { createAccountWithOpening, migrateTrackedOpeningMovements, previewBalanc
 import { nextStatus, statusOf } from './domain/movementLifecycle';
 import { extractReceipt, type ReceiptOcrResult, validateReceiptImage } from './domain/receiptOcr';
 import { addFinancialDays, differenceInFinancialDays, getFinancialDateKey, getFinancialMonthKey, getFinancialMonthKeyAtOffset, getFinancialWeekStartKey, getMovementDateKey, normalizeUtcTimestamp } from './domain/financialDate';
+import { calculateDaysLeft, formatDateDisplay, formatDueDateSpanish } from './domain/financialDateDisplay';
 import { accountBalanceDelta, isAccountExpense, isAccountIncome, isFinancialExpense, isFinancialIncome, isInternalTransfer, isOpeningMovement, sumFinancialExpense, sumFinancialIncome } from './domain/financialActivity';
 import { getGoalProjectionDetails } from './domain/savingsGoalProjection';
 import jsPDF from 'jspdf';
@@ -2916,54 +2917,6 @@ export default function App() {
       const message = error instanceof Error ? error.message : 'No se pudo eliminar la meta.';
       toast.error(message);
       handleFirestoreError(error, OperationType.DELETE, `usuarios/${currentUser.uid}/metas/${goalId}`);
-    }
-  };
-
-  // Calcular días restantes para vencimiento de deuda
-  const calculateDaysLeft = (dueDateStr: string): number | null => {
-    if (!dueDateStr) return null;
-    try {
-      const todayDateKey = getFinancialDateKey(new Date());
-      const dueDateKey = getFinancialDateKey(dueDateStr);
-      if (!todayDateKey || !dueDateKey) return null;
-      return differenceInFinancialDays(todayDateKey, dueDateKey);
-    } catch {
-      return null;
-    }
-  };
-
-  // Dar formato en español para las fechas de vencimiento
-  const formatDueDateSpanish = (dateStr: string): string => {
-    if (!dateStr) return '';
-    try {
-      const dateKey = getFinancialDateKey(dateStr);
-      if (!dateKey) return dateStr;
-      const parts = dateKey.split('-');
-      if (parts.length === 3) {
-        const day = parseInt(parts[2], 10);
-        const monthIndex = parseInt(parts[1], 10) - 1;
-        const monthNamesFull = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
-        return `${day} ${monthNamesFull[monthIndex]}`;
-      }
-      return dateStr;
-    } catch {
-      return dateStr;
-    }
-  };
-
-  // Formato simple DD/MM/YYYY
-  const formatDateDisplay = (dateStr: string): string => {
-    if (!dateStr) return '';
-    try {
-      const cleanDate = getFinancialDateKey(dateStr);
-      if (!cleanDate) return dateStr;
-      const parts = cleanDate.split('-');
-      if (parts.length === 3) {
-        return `${parts[2]}/${parts[1]}/${parts[0]}`;
-      }
-      return dateStr;
-    } catch {
-      return dateStr;
     }
   };
 
