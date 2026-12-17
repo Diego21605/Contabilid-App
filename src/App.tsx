@@ -300,10 +300,6 @@ const getAccountColorStyles = (colorName: string) => {
   }
 };
 
-// Detalle artístico y normalización de categorías con Emojis, Nombres y Paletas de Colores de alta calidad
-export 
-
-// Formatea un número o string con separador de miles (estilo es-CO)
 export default function App() {
   // Módulos del Sidebar
   const [activeModule, setActiveModule] = useState<'dashboard' | 'cuentas' | 'consultas' | 'usuario' | 'categorias' | 'presupuestos' | 'ahorros' | 'deudas' | 'suscripciones' | 'estadisticas' | 'reportes'>('dashboard');
