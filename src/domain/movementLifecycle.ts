@@ -56,6 +56,61 @@ export function readMovement(movement: MovementRecord) {
   return { accountId, amount, type, status: readStatus(movement) };
 }
 
+/**
+ * Stores one canonical set of movement fields while leaving legacy aliases
+ * available to readMovement and the UI adapter on historical documents.
+ * `fecha` (business date), `date` (event timestamp), and `fechaCreacion`
+ * (record creation time) are intentionally kept separate.
+ */
+export function canonicalizeMovement(movement: MovementRecord): MovementRecord {
+  const canonical: MovementRecord = { ...movement };
+  const amount = movement.monto ?? movement.amount;
+  if (movement.monto != null && movement.amount != null &&
+      moneyCents(movement.monto, 'Movimiento') !== moneyCents(movement.amount, 'Movimiento')) {
+    throw new Error('Monto del movimiento inconsistente.');
+  }
+  if (amount != null) canonical.monto = moneyCents(amount, 'Movimiento') / 100;
+
+  const normalizeType = (value: unknown): 'ingreso' | 'egreso' | 'apertura' => {
+    if (value === 'ingreso' || value === 'income') return 'ingreso';
+    if (value === 'egreso' || value === 'expense') return 'egreso';
+    if (value === 'apertura' || value === 'opening') return 'apertura';
+    throw new Error('Tipo de movimiento no reversible automáticamente.');
+  };
+  const rawType = movement.tipo ?? movement.type;
+  if (movement.tipo != null && movement.type != null &&
+      normalizeType(movement.tipo) !== normalizeType(movement.type)) {
+    throw new Error('Tipos de movimiento inconsistentes.');
+  }
+  if (rawType != null) canonical.tipo = normalizeType(rawType);
+
+  const copyAlias = (canonicalKey: string, legacyKey: string, label: string) => {
+    const preferred = movement[canonicalKey];
+    const legacy = movement[legacyKey];
+    if (preferred != null && legacy != null && preferred !== legacy) {
+      throw new Error(label + ' inconsistente.');
+    }
+    const value = preferred ?? legacy;
+    if (value != null) canonical[canonicalKey] = value;
+    delete canonical[legacyKey];
+  };
+  copyAlias('categoria', 'category', 'Categoría');
+  copyAlias('descripcion', 'description', 'Descripción');
+  copyAlias('accountId', 'cuentaId', 'Cuenta asociada');
+
+  if (movement.reconciliationStatus != null && movement.estadoConciliacion != null &&
+      movement.reconciliationStatus !== movement.estadoConciliacion) {
+    throw new Error('Estados de conciliación inconsistentes.');
+  }
+  const status = movement.reconciliationStatus ?? movement.estadoConciliacion;
+  if (status != null) canonical.reconciliationStatus = status;
+  delete canonical.amount;
+  delete canonical.type;
+  delete canonical.estadoConciliacion;
+  canonical.schemaVersion = 2;
+  return canonical;
+}
+
 export function signedImpact(amount: number, type: 'income' | 'expense', accountType: 'credito' | 'deuda', loan = false): AccountImpact {
   const sign = type === 'income' ? 1 : -1;
   return { balance: accountType === 'credito' ? sign * amount : -sign * amount, original: loan && type === 'expense' ? amount : 0, accountType, loan };
