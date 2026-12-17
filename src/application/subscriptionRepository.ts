@@ -37,8 +37,8 @@ export type SubscriptionChanges = Partial<Pick<Subscription, 'cost' | 'dueDate' 
 
 export interface SubscriptionRepository {
   subscribe(uid: string, key: CryptoKey, onItems: (items: Subscription[]) => void, onError: (error: Error) => void): Unsubscribe;
-  create(uid: string, key: CryptoKey, subscription: NewSubscription): Promise<string>;
-  update(uid: string, key: CryptoKey, id: string, changes: SubscriptionChanges): Promise<void>;
+  create(uid: string, key: CryptoKey | null, subscription: NewSubscription): Promise<string>;
+  update(uid: string, key: CryptoKey | null, id: string, changes: SubscriptionChanges): Promise<void>;
   remove(uid: string, id: string): Promise<void>;
 }
 
