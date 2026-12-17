@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateFinancialSummary } from '../src/utils/financialDomain';
+import { calculateFinancialSummary, getCreditCardMetrics, getLoanMetrics, isCreditCardAccount, isLoanAccount, validateCreditCardCreation, validateLoanCreation } from '../src/utils/financialDomain';
 
 test('negative asset account balances reduce net worth', () => {
   const summary = calculateFinancialSummary([{ id: 'checking', tipo: 'credito', saldo: -200_000 }]);
@@ -31,4 +31,32 @@ test('mixed account signs and linked debts are reflected once', () => {
   assert.equal(summary.totalActivos, 1_000_000);
   assert.equal(summary.totalPasivos, 750_000);
   assert.equal(summary.patrimonioNeto, 250_000);
+});
+
+test('creation rejects non-finite amounts in either position', () => {
+  for (const value of [NaN, Infinity, -Infinity]) {
+    assert.equal(validateCreditCardCreation(value, 0).valid, false);
+    assert.equal(validateCreditCardCreation(100, value).valid, false);
+    assert.equal(validateLoanCreation(value, 0).valid, false);
+    assert.equal(validateLoanCreation(100, value).valid, false);
+  }
+  assert.deepEqual(validateCreditCardCreation(100, 25), { valid: true, availableCredit: 75 });
+  assert.deepEqual(validateLoanCreation(100, 25), { valid: true, outstandingBalance: 75 });
+});
+
+test('account classification and metrics retain legacy debt aliases', () => {
+  const card = { tipo: 'deuda', subtipo: 'tarjeta_credito', saldo: 25, creditLimit: 100 };
+  const loan = { tipo: 'deuda', saldo: 75, originalDebt: 100 };
+  assert.equal(isCreditCardAccount(card), true);
+  assert.equal(isLoanAccount(card), false);
+  assert.equal(isLoanAccount(loan), true);
+  assert.deepEqual(getCreditCardMetrics(card), { creditLimit: 100, usedCredit: 25, availableCredit: 75, usedPercentage: 25 });
+  assert.deepEqual(getLoanMetrics(loan), { originalDebt: 100, paidAmount: 25, outstandingBalance: 75, paidPercentage: 25 });
+  assert.equal(isCreditCardAccount(null), false);
+});
+
+test('unidentified debts are not treated as linked by missing IDs', () => {
+  const summary = calculateFinancialSummary([{ saldo: 100 }], [{ balance: 25 }]);
+  assert.equal(summary.totalActivos, 100);
+  assert.equal(summary.totalPasivos, 25);
 });
