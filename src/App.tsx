@@ -11,6 +11,7 @@ import { extractReceipt, type ReceiptOcrResult, validateReceiptImage } from './d
 import { addFinancialDays, differenceInFinancialDays, getFinancialDateKey, getFinancialMonthKey, getFinancialMonthKeyAtOffset, getFinancialWeekStartKey, getMovementDateKey, normalizeUtcTimestamp } from './domain/financialDate';
 import { calculateDaysLeft, formatDateDisplay, formatDueDateSpanish } from './domain/financialDateDisplay';
 import { suggestCategoryColorAndEmoji } from './domain/categoryPresentation';
+import { getSubcategoriesForCategory } from './domain/categorySubcategories';
 import { accountBalanceDelta, isAccountExpense, isAccountIncome, isFinancialExpense, isFinancialIncome, isInternalTransfer, isOpeningMovement, sumFinancialExpense, sumFinancialIncome } from './domain/financialActivity';
 import { getGoalProjectionDetails } from './domain/savingsGoalProjection';
 import jsPDF from 'jspdf';
@@ -1417,59 +1418,6 @@ export default function App() {
   const [firestoreConnected, setFirestoreConnected] = useState<boolean | null>(null);
 
   // Mapeo predefinido de subcategorías por defecto
-  const DEFAULT_SUBCATEGORIES: Record<string, string[]> = {
-    '🍔 Alimentación': ['Restaurantes', 'Mercado / Supermercado', 'Café', 'Domicilios / Delivery', 'Snacks'],
-    'Alimentación': ['Restaurantes', 'Mercado / Supermercado', 'Café', 'Domicilios / Delivery'],
-    'Comida': ['Restaurantes', 'Mercado / Supermercado', 'Café', 'Domicilios / Delivery'],
-    'Supermercado': ['Víveres', 'Aseo y Limpieza', 'Carnes y Verduras', 'Bebidas'],
-    '🚗 Transporte': ['Gasolina', 'Mantenimiento', 'Taxis / Uber', 'Peajes y Parqueaderos', 'Transporte Público'],
-    '🏠 Hogar': ['Servicios Públicos', 'Arriendo / Hipoteca', 'Aseo y Mercadería', 'Mantenimiento', 'Internet / TV'],
-    '🎬 Entretenimiento': ['Cine y Eventos', 'Streaming', 'Videojuegos', 'Salidas', 'Hobbies'],
-    '🛒 Compras': ['Ropa y Calzado', 'Tecnología', 'Regalos', 'Accesorios', 'Hogar'],
-    '🏥 Salud': ['Medicamentos', 'Consultas Médicas', 'Gimnasio', 'Seguros', 'Cuidado Personal'],
-    '🎓 Educación': ['Cursos y Capacitación', 'Libros y Útiles', 'Matrículas'],
-    '✈️ Viajes': ['Tiquetes', 'Hospedaje', 'Alimentación', 'Tours'],
-    '🐶 Mascotas': ['Alimento', 'Veterinaria', 'Juguetes', 'Peluquería'],
-    '💼 Trabajo': ['Herramientas', 'Oficina', 'Capacitación'],
-    '💳 Tarjetas': ['Cuota de Manejo', 'Intereses', 'Pago de Tarjeta'],
-    '💡 Servicios': ['Luz', 'Agua', 'Gas', 'Teléfono'],
-    '📱 Suscripciones': ['Música', 'Streaming', 'Cloud', 'Apps'],
-    '🎁 Regalos': ['Cumpleaños', 'Aniversarios', 'Fiestas'],
-    '📦 Otros': ['Varios', 'Imprevistos'],
-    '💰 Sueldo': ['Nómina', 'Primas / Bonos', 'Horas Extra'],
-    '📈 Inversión': ['Rendimientos', 'Dividendos', 'Cripto', 'Bienes Raíces'],
-    '🛍️ Ventas': ['Productos', 'Servicios', 'Comisiones'],
-    '💻 Freelance': ['Desarrollo', 'Diseño', 'Consultoría'],
-    '💵 Otros': ['Reembolsos', 'Regalos', 'Intereses']
-  };
-
-  // Sugerir color automático y emoji según el tipo y nombre de la categoría
-  const getSubcategoriesForCategory = (catName: string): string[] => {
-    if (!catName) return [];
-    const match = catName.match(/^([\u2000-\u32ff\ud83c-\udbff\udf00-\udfff\s]+)?(.+)$/);
-    const cleanName = match ? match[2]?.trim() : catName;
-
-    // 1. Verificar si hay un mapa personalizado en la app
-    if (customSubcategoriesMap[catName]) return customSubcategoriesMap[catName];
-    if (customSubcategoriesMap[cleanName]) return customSubcategoriesMap[cleanName];
-
-    // 2. Verificar en dbCategories de Firestore
-    const dbCat = dbCategories.find(c => c.name.toLowerCase().trim() === cleanName.toLowerCase().trim() || c.name.toLowerCase().trim() === catName.toLowerCase().trim());
-    if (dbCat && dbCat.subcategories && dbCat.subcategories.length > 0) {
-      return dbCat.subcategories;
-    }
-
-    // 3. Verificar mapa predefinido
-    if (DEFAULT_SUBCATEGORIES[catName]) return DEFAULT_SUBCATEGORIES[catName];
-    if (DEFAULT_SUBCATEGORIES[cleanName]) return DEFAULT_SUBCATEGORIES[cleanName];
-
-    // Fallbacks inteligentes
-    if (cleanName.toLowerCase().includes('comida') || cleanName.toLowerCase().includes('alimentación')) {
-      return ['Restaurantes', 'Mercado / Supermercado', 'Café', 'Domicilios'];
-    }
-    return [];
-  };
-
   // Cálculo de Categorías Inteligentes (Análisis de tendencias comparativo)
   const smartCategoryInsights = React.useMemo(() => {
     if (transactions.length === 0) return [];
