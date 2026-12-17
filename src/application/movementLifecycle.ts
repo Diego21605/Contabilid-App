@@ -1,7 +1,7 @@
 import { collection, doc, runTransaction, type Firestore, type Transaction, type DocumentData, type DocumentReference } from 'firebase/firestore';
 import { decryptDoc, encryptDoc, requireEncryptionKey } from '../security';
 import { isCreditCardAccount } from '../utils/financialDomain';
-import { applyImpact, moneyCents, planLifecycle, readMovement, signedImpact, validateId, type AccountImpact, type MovementAction, type MovementRecord } from '../domain/movementLifecycle';
+import { applyImpact, canonicalizeMovement, moneyCents, planLifecycle, readMovement, signedImpact, validateId, type AccountImpact, type MovementAction, type MovementRecord } from '../domain/movementLifecycle';
 
 type Ref = DocumentReference<DocumentData>;
 type LinkedAccount = {
@@ -107,7 +107,7 @@ async function commitNewMovement(db: Firestore, uid: string, key: CryptoKey, dat
     const account = await readAccount(tx, db, uid, parsed.accountId, key);
     const impact = signedImpact(parsed.amount, parsed.type, account.accountType, account.loan);
     const prepared = await prepareAccountWrites(account, impact, 1, key, 1);
-    const encrypted = await encryptDoc({
+    const encrypted = await encryptDoc(canonicalizeMovement({
       ...data,
       ...(recurring ? {
         recurringTemplateId: recurring.templateId,
@@ -117,7 +117,7 @@ async function commitNewMovement(db: Firestore, uid: string, key: CryptoKey, dat
       accountImpact: impact,
       reconciliationStatus: parsed.status,
       estadoConciliacion: parsed.status
-    }, key);
+    }), key);
     for (const write of prepared.writes) tx.set(write.ref, write.data);
     tx.set(movementRef, encrypted);
     return true;
