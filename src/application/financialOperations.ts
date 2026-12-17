@@ -185,14 +185,14 @@ export async function contributeToSavingsGoal(db: Firestore, uid: string, rawKey
     };
     const [goalData, movementData, markerData] = await Promise.all([
       encryptDoc({ ...goal, currentSaved: nextSaved / 100, history: [contribution, ...(Array.isArray(goal.history) ? goal.history : [])] }, key),
-      encryptDoc({
+      encryptDoc(canonicalizeMovement({
         accountId: sourceId, cuentaId: sourceId, amount: amountValue, monto: amountValue,
         type: 'expense', tipo: 'egreso', category: 'Transferencia', categoria: 'Transferencia',
         description: 'Aporte a meta: ' + String(goal.name ?? 'Meta'), descripcion: 'Aporte a meta: ' + String(goal.name ?? 'Meta'),
         fecha: dateIso.slice(0, 10), date: dateIso, fechaCreacion: dateIso,
         accountImpact: impact, movementKind: 'transfer', savingsGoalId: goalId, goalContributionId: operationId,
         reconciliationStatus: 'conciliado', estadoConciliacion: 'conciliado'
-      }, key),
+      }), key),
       encryptDoc({ goalId, sourceId, amount: amountValue, movementId: movementRef.id, status: 'conciliado', fechaCreacion: dateIso }, key)
     ]);
     for (const write of prepared.writes) tx.set(write.ref, write.data);
