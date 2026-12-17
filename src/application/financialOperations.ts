@@ -1,6 +1,6 @@
 import { collection, doc, runTransaction, type Firestore } from 'firebase/firestore';
 import { decryptDoc, encryptDoc, requireEncryptionKey } from '../security';
-import { moneyCents, signedImpact, validateId } from '../domain/movementLifecycle';
+import { canonicalizeMovement, moneyCents, signedImpact, validateId } from '../domain/movementLifecycle';
 import { readAccount, prepareAccountWrites } from './movementLifecycle';
 
 export async function payDebt(db: Firestore, uid: string, rawKey: CryptoKey | null,
@@ -38,11 +38,11 @@ export async function payDebt(db: Firestore, uid: string, rawKey: CryptoKey | nu
     const incoming = await prepareAccountWrites(target, inImpact, 1, key, capital > 0 ? 1 : 0, interest);
     const movement = async (accountId: string, amount: number, type: 'income' | 'expense', impact: typeof outImpact) => {
       const description = type === 'expense' ? 'Pago de deuda (capital e intereses)' : 'Abono a capital';
-      return encryptDoc({ accountId, cuentaId: accountId, amount: amount / 100, monto: amount / 100, type,
+      return encryptDoc(canonicalizeMovement({ accountId, cuentaId: accountId, amount: amount / 100, monto: amount / 100, type,
         tipo: type === 'income' ? 'ingreso' : 'egreso', category: 'Pago Deuda', categoria: 'Pago Deuda',
         description, descripcion: description, fecha: date.toISOString().slice(0, 10), date: date.toISOString(),
         fechaCreacion: date.toISOString(), accountImpact: impact, paymentId: operationId,
-        reconciliationStatus: 'conciliado', estadoConciliacion: 'conciliado' }, key);
+        reconciliationStatus: 'conciliado', estadoConciliacion: 'conciliado' }), key);
     };
     const outRef = doc(db, 'usuarios', uid, 'movimientos', 'payment-' + operationId + '-out');
     const inRef = doc(db, 'usuarios', uid, 'movimientos', 'payment-' + operationId + '-in');
@@ -90,11 +90,11 @@ export async function executeAutomaticDebit(db: Firestore, uid: string, rawKey: 
     const date = now.toISOString();
     const description = 'Débito Automático - ' + String(debit.name);
     const [encryptedMovement, encryptedDebit, receipt] = await Promise.all([
-      encryptDoc({ accountId, cuentaId: accountId, amount: debit.amount, monto: debit.amount, type: 'expense', tipo: 'egreso',
+      encryptDoc(canonicalizeMovement({ accountId, cuentaId: accountId, amount: debit.amount, monto: debit.amount, type: 'expense', tipo: 'egreso',
         category: debit.category ?? 'Otros', categoria: debit.category ?? 'Otros', description, descripcion: description,
         fecha: period + '-' + String(day).padStart(2, '0'), date, fechaCreacion: date,
         accountImpact: impact, automaticDebitId: debitId, automaticDebitPeriod: period,
-        reconciliationStatus: 'conciliado', estadoConciliacion: 'conciliado' }, key),
+        reconciliationStatus: 'conciliado', estadoConciliacion: 'conciliado' }), key),
       encryptDoc({ ...debit, lastExecutedDate: period, status: 'ok' }, key),
       encryptDoc({ debitId, accountId, period, amount: debit.amount, fechaCreacion: date }, key)
     ]);
