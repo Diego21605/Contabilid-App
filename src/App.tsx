@@ -13,6 +13,7 @@ import { calculateDaysLeft, formatDateDisplay, formatDueDateSpanish } from './do
 import { getCategoryDetails, isCategoryMatch, suggestCategoryColorAndEmoji } from './domain/categoryPresentation';
 import { calculateBudgetBurnRateAndExhaustionDate } from './domain/budgetProjection';
 import { calculateHistoricalBudgetPerformance } from './domain/historicalBudgetPerformance';
+import { calculatePeriodSpendForCategory } from './domain/budgetPeriodSpending';
 
 import { getSubcategoriesForCategory } from './domain/categorySubcategories';
 import { accountBalanceDelta, isAccountExpense, isAccountIncome, isFinancialExpense, isFinancialIncome, isInternalTransfer, isOpeningMovement, sumFinancialExpense, sumFinancialIncome } from './domain/financialActivity';
@@ -3119,33 +3120,7 @@ export default function App() {
 
   // Obtener consumo según la periodicidad del presupuesto (semanal, quincenal, mensual, anual)
   const getPeriodSpendForCategory = (budgetCategory: string, period: 'semanal' | 'quincenal' | 'mensual' | 'anual' = 'mensual') => {
-    if (!transactions || transactions.length === 0) return 0;
-    const nowDateKey = getFinancialDateKey(new Date());
-    const [year, month, day] = nowDateKey.split('-').map(Number);
-    const monthKey = `${year}-${String(month).padStart(2, '0')}`;
-    let startDateKey: string;
-
-    if (period === 'semanal') {
-      startDateKey = getFinancialWeekStartKey(nowDateKey);
-    } else if (period === 'quincenal') {
-      startDateKey = `${monthKey}-${day <= 15 ? '01' : '16'}`;
-    } else if (period === 'anual') {
-      startDateKey = `${year}-01-01`;
-    } else {
-      startDateKey = `${monthKey}-01`;
-    }
-
-    return transactions
-      .filter(tx => {
-        const isExpense = isFinancialExpense(tx);
-        if (!isExpense) return false;
-
-        const txDateKey = getMovementDateKey(tx.fecha, tx.date);
-        if (!txDateKey || txDateKey < startDateKey || txDateKey > nowDateKey) return false;
-
-        return isCategoryMatch(tx.category || (tx as any).categoria || '', budgetCategory);
-      })
-      .reduce((sum, tx) => sum + (tx.amount || (tx as any).monto || 0), 0);
+    return calculatePeriodSpendForCategory(transactions, budgetCategory, period);
   };
 
   // Calcular promedio de los últimos 12 meses para presupuesto sugerido
