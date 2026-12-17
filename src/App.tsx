@@ -12,6 +12,7 @@ import { addFinancialDays, differenceInFinancialDays, getFinancialDateKey, getFi
 import { calculateDaysLeft, formatDateDisplay, formatDueDateSpanish } from './domain/financialDateDisplay';
 import { getCategoryDetails, isCategoryMatch, suggestCategoryColorAndEmoji } from './domain/categoryPresentation';
 import { calculateBudgetBurnRateAndExhaustionDate } from './domain/budgetProjection';
+import { calculateHistoricalBudgetPerformance } from './domain/historicalBudgetPerformance';
 
 import { getSubcategoriesForCategory } from './domain/categorySubcategories';
 import { accountBalanceDelta, isAccountExpense, isAccountIncome, isFinancialExpense, isFinancialIncome, isInternalTransfer, isOpeningMovement, sumFinancialExpense, sumFinancialIncome } from './domain/financialActivity';
@@ -3208,44 +3209,7 @@ export default function App() {
 
   // Comparación Histórica de Presupuestos (Junio 70%, Julio 82%, Agosto 61%)
   const getHistoricalBudgetPerformance = (budgetCategory: string, maxAmount: number) => {
-    if (!transactions || transactions.length === 0) return [];
-    const monthFullNames = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
-    const now = new Date();
-    
-    const results = [];
-
-    for (let i = 2; i >= 0; i--) {
-      const targetDate = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const year = targetDate.getFullYear();
-      const month = targetDate.getMonth();
-
-      const mStart = new Date(year, month, 1, 0, 0, 0);
-      const mEnd = new Date(year, month + 1, 0, 23, 59, 59);
-
-      const monthSpend = transactions
-        .filter(tx => {
-          const isExpense = isFinancialExpense(tx);
-          if (!isExpense) return false;
-
-          const txDateStr = tx.date || (tx as any).fecha || '';
-          const tDate = new Date(txDateStr);
-          if (isNaN(tDate.getTime())) return false;
-          if (tDate < mStart || tDate > mEnd) return false;
-
-          return isCategoryMatch(tx.category || (tx as any).categoria || '', budgetCategory);
-        })
-        .reduce((sum, tx) => sum + (tx.amount || (tx as any).monto || 0), 0);
-
-      const pct = maxAmount > 0 ? Math.round((monthSpend / maxAmount) * 100) : 0;
-      results.push({
-        monthName: monthFullNames[month],
-        spend: monthSpend,
-        max: maxAmount,
-        pct
-      });
-    }
-
-    return results;
+    return calculateHistoricalBudgetPerformance(transactions, budgetCategory, maxAmount);
   };
 
   // Agregar transacción en el Demostrador
