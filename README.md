@@ -54,7 +54,7 @@ El workflow de GitHub Actions repite typecheck, build y pruebas unitarias en cad
 - `firestore.rules`: autorización de acceso a datos.
 - `tests/`: pruebas unitarias e integración con Firebase Emulator.
 
-React/Vite es el punto de entrada actual. El manifiesto conserva dependencias de Angular; su eliminación o uso futuro está pendiente de la decisión de arquitectura registrada en TECH-002.
+React 19, TypeScript y Vite son la única arquitectura de frontend. `index.html` inicia `src/main.tsx`; el scaffold y las dependencias sin uso de Angular se retiraron en TECH-002. npm y `package-lock.json` son la única fuente de instalación usada por el proyecto y su CI.
 
 ## Documentación
 
