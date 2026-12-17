@@ -9,11 +9,12 @@ type LinkedAccount = {
   balance: number; original: number | null; creditLimit?: number; accountType: 'credito' | 'deuda'; loan: boolean;
 };
 
-export async function readAccount(tx: Transaction, db: Firestore, uid: string, id: string, key: CryptoKey, allowUnknownCardLimit = false): Promise<LinkedAccount> {
+export async function readAccount(tx: Transaction, db: Firestore, uid: string, id: string, key: CryptoKey, allowUnknownCardLimit = false, allowArchived = false): Promise<LinkedAccount> {
   const ref = doc(db, 'usuarios', uid, 'cuentas', id);
   const snapshot = await tx.get(ref);
   if (!snapshot.exists()) throw new Error('Cuenta asociada no encontrada.');
   const data = await decryptDoc(snapshot.data(), key);
+  if (data.archived === true && !allowArchived) throw new Error('La cuenta está archivada. Restáurala antes de operar.');
   const balance = moneyCents(data.saldo, 'Saldo');
   if (data.tipo !== 'credito' && data.tipo !== 'deuda') throw new Error('Tipo de cuenta no reconocido.');
   if (data.tipo === 'credito') {
@@ -25,6 +26,7 @@ export async function readAccount(tx: Transaction, db: Firestore, uid: string, i
   const debtSnap = await tx.get(debtRef);
   if (!debtSnap.exists()) throw new Error('Deuda vinculada no encontrada.');
   const linked = await decryptDoc(debtSnap.data(), key);
+  if (linked.archived === true && !allowArchived) throw new Error('La deuda está archivada.');
   if (linked.accountId !== id || moneyCents(linked.balance, 'Saldo de deuda') !== balance) throw new Error('Saldo o vinculación de deuda inconsistente.');
   const debt = { ref: debtRef, data: linked };
   if (isCreditCardAccount(data)) {

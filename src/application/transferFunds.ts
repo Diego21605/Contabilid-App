@@ -59,6 +59,7 @@ export async function transferFunds(db: Firestore, uid: string, key: CryptoKey |
     }
     if (!sourceSnap.exists() || !targetSnap.exists()) throw new Error('Cuentas no encontradas.');
     const [sourceData, targetData] = await Promise.all([decryptDoc(sourceSnap.data(), key), decryptDoc(targetSnap.data(), key)]);
+    if (sourceData.archived === true || targetData.archived === true) throw new Error('Una cuenta está archivada. Restáurala antes de transferir.');
     type LinkedDebt = { ref: DocumentReference<DocumentData>; data: DocumentData };
     async function readDebt(account: DocumentData, accountId: string): Promise<LinkedDebt | null> {
       if (account.tipo !== 'deuda' && !account.debtId) return null;
@@ -69,6 +70,7 @@ export async function transferFunds(db: Firestore, uid: string, key: CryptoKey |
       const snap = await transaction.get(ref);
       if (!snap.exists()) throw new Error('Deuda vinculada no encontrada.');
       const data = await decryptDoc(snap.data(), key!);
+      if (data.archived === true) throw new Error('La deuda vinculada está archivada.');
       if (data.accountId !== accountId) throw new Error('Vinculacion de deuda inconsistente.');
       return { ref, data };
     }
