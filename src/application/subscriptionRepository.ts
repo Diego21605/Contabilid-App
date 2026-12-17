@@ -95,7 +95,7 @@ export function createSubscriptionRepository(db: Firestore): SubscriptionReposit
         ...subscription,
         fechaCreacion: new Date().toISOString()
       }, key);
-      return ref.id as string;
+      return ref.id;
     },
 
     async update(uid, key, id, changes) {
