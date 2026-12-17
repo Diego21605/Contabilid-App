@@ -1,12 +1,35 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyImpact, moneyCents, nextStatus, planLifecycle, readMovement, readStatus, signedImpact } from '../src/domain/movementLifecycle.ts';
+import { applyImpact, canonicalizeDebtFields, canonicalizeMovement, moneyCents, nextStatus, planLifecycle, readMovement, readStatus, signedImpact } from '../src/domain/movementLifecycle.ts';
 
 test('encrypted payload after decryption supports bilingual aliases and legacy default', () => {
   assert.deepEqual(readMovement({ monto: 10.25, amount: 10.25, tipo: 'egreso', type: 'expense', accountId: 'a', cuentaId: 'a' }),
     { amount: 1025, type: 'expense', accountId: 'a', status: 'conciliado' });
   assert.equal(readMovement({ amount: 10, type: 'income', cuentaId: 'a', estadoConciliacion: 'pendiente' }).status, 'pendiente');
 });
+test('canonical movement fields remove aliases and retain separate date semantics', () => {
+  const record = canonicalizeMovement({
+    monto: 10.25, amount: 10.25, tipo: 'egreso', type: 'expense',
+    categoria: 'Hogar', category: 'Hogar', descripcion: 'Arriendo', description: 'Arriendo',
+    accountId: 'a', cuentaId: 'a', fecha: '2026-12-01',
+    date: '2026-12-01T14:00:00.000Z', fechaCreacion: '2026-12-02T08:00:00.000Z',
+    reconciliationStatus: 'conciliado', estadoConciliacion: 'conciliado'
+  });
+  assert.equal(record.monto, 10.25);
+  assert.equal(record.tipo, 'egreso');
+  assert.equal(record.categoria, 'Hogar');
+  assert.equal(record.descripcion, 'Arriendo');
+  assert.equal(record.accountId, 'a');
+  assert.equal(record.fecha, '2026-12-01');
+  assert.equal(record.date, '2026-12-01T14:00:00.000Z');
+  assert.equal(record.fechaCreacion, '2026-12-02T08:00:00.000Z');
+  assert.equal(record.schemaVersion, 2);
+  for (const alias of ['amount', 'type', 'category', 'description', 'cuentaId', 'estadoConciliacion']) {
+    assert.equal(alias in record, false);
+  }
+  assert.throws(() => canonicalizeMovement({ monto: 1, amount: 2, tipo: 'egreso' }));
+});
+
 test('invalid/conflicting amount, type, account and status fail closed', () => {
   const valid = { accountId: 'a', monto: 10, tipo: 'ingreso' };
   for (const bad of [{ amount: 11 }, { type: 'expense' }, { cuentaId: 'b' }, { reconciliationStatus: 'invalid' }, { monto: Infinity }, { monto: 0 }, { accountId: 'a/b' }]) {
@@ -15,6 +38,16 @@ test('invalid/conflicting amount, type, account and status fail closed', () => {
   assert.throws(() => readStatus({ reconciliationStatus: 'pendiente', estadoConciliacion: 'anulado' }));
   assert.throws(() => moneyCents(1.001, 'Monto'));
 });
+test('canonical debt fields merge principal aliases and retain opening payment', () => {
+  const debt = canonicalizeDebtFields({ originalDebt: 120, originalDebtAmount: 120, initialPaid: 10, paidAmount: 30 });
+  assert.equal(debt.originalDebt, 120);
+  assert.equal('originalDebtAmount' in debt, false);
+  assert.equal(debt.initialPaid, 10);
+  assert.equal(debt.paidAmount, 30);
+  assert.equal(debt.schemaVersion, 2);
+  assert.throws(() => canonicalizeDebtFields({ originalDebt: 120, originalDebtAmount: 121 }));
+});
+
 test('state transitions preserve balance for reconciliation, reverse once and reactivate once', () => {
   assert.equal(nextStatus('pendiente'), 'conciliado');
   const reconcile = { kind: 'transition', expected: 'pendiente', target: 'conciliado' } as const;

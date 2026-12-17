@@ -1,6 +1,6 @@
 import { collection, doc, getDocFromServer, getDocsFromServer, query, where, runTransaction, writeBatch, type Firestore, type DocumentData } from 'firebase/firestore';
 import { decryptDoc, encryptDoc, requireEncryptionKey } from '../security';
-import { moneyCents, readMovement, readStatus, signedImpact, validateId } from '../domain/movementLifecycle';
+import { canonicalizeDebtFields, canonicalizeMovement, moneyCents, readMovement, readStatus, signedImpact, validateId } from '../domain/movementLifecycle';
 import { isCreditCardAccount } from '../utils/financialDomain';
 import { isOpeningMovement } from '../domain/financialActivity';
 
@@ -39,14 +39,14 @@ export async function createAccountWithOpening(db: Firestore, uid: string, rawKe
   const movementRef = openingMovement ? doc(collection(db, 'usuarios', uid, 'movimientos')) : null;
   const opening: Opening = { balance, original };
   const loanFields = original === null ? {} : { originalDebt: original / 100, originalDebtAmount: original / 100, paidAmount: (original - balance) / 100 };
-  const accountData = await encryptDoc({ ...data, ...loanFields, ...(debtRef ? { debtId: debtRef.id } : {}),
-    ledgerOpening: opening, ledgerMovementCount: 0, openingMovementId: movementRef?.id ?? null }, key);
+  const accountData = await encryptDoc(canonicalizeDebtFields({ ...data, ...loanFields, ...(debtRef ? { debtId: debtRef.id } : {}),
+    ledgerOpening: opening, ledgerMovementCount: 0, openingMovementId: movementRef?.id ?? null }), key);
   const batch = writeBatch(db);
   batch.set(ref, accountData);
-  if (debtRef && linkedDebt) batch.set(debtRef, await encryptDoc({ ...linkedDebt, ...loanFields, accountId: ref.id, balance: balance / 100 }, key));
-  if (movementRef && openingMovement) batch.set(movementRef, await encryptDoc({ ...openingMovement,
+  if (debtRef && linkedDebt) batch.set(debtRef, await encryptDoc(canonicalizeDebtFields({ ...linkedDebt, ...loanFields, accountId: ref.id, balance: balance / 100 }), key));
+  if (movementRef && openingMovement) batch.set(movementRef, await encryptDoc(canonicalizeMovement({ ...openingMovement,
     tipo: 'apertura', type: 'opening', movementKind: 'opening', accountId: ref.id, cuentaId: ref.id,
-    openingBalance: balance / 100, isOpening: true, reconciliationStatus: 'conciliado', estadoConciliacion: 'conciliado' }, key));
+    openingBalance: balance / 100, isOpening: true, reconciliationStatus: 'conciliado', estadoConciliacion: 'conciliado' }), key));
   await batch.commit();
   return ref.id;
 }
@@ -82,7 +82,7 @@ export async function migrateTrackedOpeningMovements(db: Firestore, uid: string,
           (verified.type !== 'opening' && verified.type !== expectedType)) throw new Error('La apertura cambió durante la migración; requiere conciliación manual.');
       if (current.tipo === 'apertura' && current.type === 'opening' && current.movementKind === 'opening') return false;
       if (signature(currentSnap.data()!) !== signature(movementSnap.data()!)) throw new Error('La apertura cambió durante la migración; vuelve a intentarlo.');
-      tx.set(movementRef, await encryptDoc({ ...current, tipo: 'apertura', type: 'opening', movementKind: 'opening', openingBalance: opening.balance / 100, isOpening: true }, key));
+      tx.set(movementRef, await encryptDoc(canonicalizeMovement({ ...current, tipo: 'apertura', type: 'opening', movementKind: 'opening', openingBalance: opening.balance / 100, isOpening: true }), key));
       return true;
     });
     if (changed) migrated++;
@@ -187,8 +187,8 @@ export async function applyBalancePreview(db: Firestore, uid: string, rawKey: Cr
     // All tracked balance writers update the account and count atomically.
     const result = preview.result;
     const capital = result.original === null ? {} : { originalDebt: result.original, originalDebtAmount: result.original, paidAmount: result.paid };
-    const account = await encryptDoc({ ...preview.account, ...capital, saldo: result.balance }, key);
-    const debt = preview.debtSnap ? await encryptDoc({ ...await decryptDoc(preview.debtSnap.data(), key), ...capital, balance: result.balance }, key) : null;
+    const account = await encryptDoc(canonicalizeDebtFields({ ...preview.account, ...capital, saldo: result.balance }), key);
+    const debt = preview.debtSnap ? await encryptDoc(canonicalizeDebtFields({ ...await decryptDoc(preview.debtSnap.data(), key), ...capital, balance: result.balance }), key) : null;
     const audit = await encryptDoc({ action: 'recalculate', accountId: id, before: preview.current, after: result.balance, fechaCreacion: new Date().toISOString() }, key);
     tx.set(preview.accountSnap.ref, account);
     if (preview.debtSnap && debt) tx.set(preview.debtSnap.ref, debt);

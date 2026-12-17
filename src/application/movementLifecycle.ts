@@ -1,7 +1,7 @@
 import { collection, doc, runTransaction, type Firestore, type Transaction, type DocumentData, type DocumentReference } from 'firebase/firestore';
 import { decryptDoc, encryptDoc, requireEncryptionKey } from '../security';
 import { isCreditCardAccount } from '../utils/financialDomain';
-import { applyImpact, moneyCents, planLifecycle, readMovement, signedImpact, validateId, type AccountImpact, type MovementAction, type MovementRecord } from '../domain/movementLifecycle';
+import { applyImpact, canonicalizeDebtFields, canonicalizeMovement, moneyCents, planLifecycle, readMovement, signedImpact, validateId, type AccountImpact, type MovementAction, type MovementRecord } from '../domain/movementLifecycle';
 
 type Ref = DocumentReference<DocumentData>;
 type LinkedAccount = {
@@ -65,12 +65,12 @@ export async function prepareAccountWrites(account: LinkedAccount, impact: Accou
   const patch = applyImpact(account.balance, account.original, impact, factor, account.creditLimit);
   const { saldo, ...capital } = patch;
   const writes: { ref: Ref; data: DocumentData }[] = [
-    { ref: account.ref, data: await encryptDoc({ ...account.data, ...patch, ...ledgerCountPatch(account.data, countDelta) }, key) },
+    { ref: account.ref, data: await encryptDoc(canonicalizeDebtFields({ ...account.data, ...patch, ...ledgerCountPatch(account.data, countDelta) }), key) },
   ];
   if (account.debt) {
     const interest = moneyCents(account.debt.data.interestPaidYear ?? 0, 'Intereses pagados') + interestDelta;
     if (!Number.isSafeInteger(interest) || interest < 0) throw new Error('Intereses pagados inconsistentes.');
-    writes.push({ ref: account.debt.ref, data: await encryptDoc({ ...account.debt.data, ...capital, balance: saldo, ...(interestDelta ? { interestPaidYear: interest / 100 } : {}) }, key) });
+    writes.push({ ref: account.debt.ref, data: await encryptDoc(canonicalizeDebtFields({ ...account.debt.data, ...capital, balance: saldo, ...(interestDelta ? { interestPaidYear: interest / 100 } : {}) }), key) });
   } else if (interestDelta) throw new Error('Intereses sin deuda vinculada.');
   return { writes, after: saldo };
 }
@@ -107,7 +107,7 @@ async function commitNewMovement(db: Firestore, uid: string, key: CryptoKey, dat
     const account = await readAccount(tx, db, uid, parsed.accountId, key);
     const impact = signedImpact(parsed.amount, parsed.type, account.accountType, account.loan);
     const prepared = await prepareAccountWrites(account, impact, 1, key, 1);
-    const encrypted = await encryptDoc({
+    const encrypted = await encryptDoc(canonicalizeMovement({
       ...data,
       ...(recurring ? {
         recurringTemplateId: recurring.templateId,
@@ -117,7 +117,7 @@ async function commitNewMovement(db: Firestore, uid: string, key: CryptoKey, dat
       accountImpact: impact,
       reconciliationStatus: parsed.status,
       estadoConciliacion: parsed.status
-    }, key);
+    }), key);
     for (const write of prepared.writes) tx.set(write.ref, write.data);
     tx.set(movementRef, encrypted);
     return true;
@@ -271,8 +271,8 @@ export async function mutateMovement(db: Firestore, uid: string, rawKey: CryptoK
         effects.push(detail);
       }
       if (action.kind !== 'delete') {
-        writes.push({ ref: entry.ref, data: await encryptDoc({ ...entry.data, reconciliationStatus: plan.target, estadoConciliacion: plan.target,
-          ...(verifiedImpact != null ? { accountImpact: verifiedImpact } : {}), lifecycleReversed: plan.target === 'anulado', fechaActualizacion: at }, key) });
+        writes.push({ ref: entry.ref, data: await encryptDoc(canonicalizeMovement({ ...entry.data, reconciliationStatus: plan.target, estadoConciliacion: plan.target,
+          ...(verifiedImpact != null ? { accountImpact: verifiedImpact } : {}), lifecycleReversed: plan.target === 'anulado', fechaActualizacion: at }), key) });
       }
     }
     if (payment?.interestOnly && plan.factor !== 0) {
