@@ -12,7 +12,7 @@ test('maps a legacy subscription with stable defaults', () => {
     status: 'active',
     usage: 'Sí',
     priceIncreaseNote: '',
-    fechaCreacion: undefined
+    fechaCreacion: ''
   });
 });
 
