@@ -171,12 +171,15 @@ import {
   secureUpdateDoc 
 } from './security';
 import { decryptBackup, encryptBackup, type UserBackupPayload } from './application/backupEncryption';
+import { createSubscriptionRepository } from './application/subscriptionRepository';
 import { BackupRestoreError, collectUserBackup, restoreUserBackup } from './application/userBackup';
 import KeyEnvelopeSetup from './security/KeyEnvelopeSetup';
 import LegacyDataMigrationPanel from './security/LegacyDataMigrationPanel';
 import { Chart as ChartJS, registerables } from 'chart.js';
 
 ChartJS.register(...registerables);
+
+const subscriptionRepository = createSubscriptionRepository(db);
 
 // Modelos locales para simular
 interface TransactionAttachment {
@@ -1987,53 +1990,19 @@ export default function App() {
     });
   }, [currentUser, encryptionKey]);
 
-  // Escuchar suscripciones en tiempo real desde Firestore + auto-seeding
+  // Las suscripciones se cargan a través del repositorio cifrado.
   useEffect(() => {
     if (!currentUser || !encryptionKey) {
       setDbSubscriptions([]);
       return;
     }
 
-    const q = query(
-      collection(db, 'usuarios', currentUser.uid, 'suscripciones')
+    return subscriptionRepository.subscribe(
+      currentUser.uid,
+      encryptionKey,
+      setDbSubscriptions,
+      error => handleFirestoreError(error, OperationType.GET, `usuarios/${currentUser.uid}/suscripciones`)
     );
-
-    const unsubscribe = onSnapshot(q, async (snapshot) => {
-      try {
-        const promises = snapshot.docs.map(async (doc) => {
-          const rawData = doc.data();
-          let data = rawData;
-          if (encryptionKey) {
-            try {
-              data = await decryptDoc(rawData, encryptionKey);
-            } catch (decErr) {
-              console.error(`Error decrypting suscripcion ${doc.id}:`, decErr);
-            }
-          }
-          return {
-            id: doc.id,
-            name: data?.name || '',
-            cost: Number(data?.cost || 0),
-            dueDate: data?.dueDate || '',
-            account: data?.account || '',
-            status: data?.status || 'active',
-            usage: (data?.usage as 'Sí' | 'No' | 'A veces') || 'Sí',
-            priceIncreaseNote: data?.priceIncreaseNote || (data?.name?.toLowerCase().includes('netflix') ? 'Subió 15% desde enero.' : ''),
-            fechaCreacion: data?.fechaCreacion
-          };
-        });
-        const items = await Promise.all(promises);
-
-        items.sort((a, b) => new Date(a.fechaCreacion || '').getTime() - new Date(b.fechaCreacion || '').getTime());
-        setDbSubscriptions(items);
-      } catch (err) {
-        console.error("Error decrypting deudas snapshot:", err);
-      }
-    }, (error) => {
-      handleFirestoreError(error, OperationType.GET, `usuarios/${currentUser.uid}/suscripciones`);
-    });
-
-    return unsubscribe;
   }, [currentUser, encryptionKey]);
 
   // Escuchar débitos automáticos en tiempo real desde Firestore
@@ -2986,16 +2955,14 @@ export default function App() {
 
     setNewSubLoading(true);
     try {
-      const subsRef = collection(db, 'usuarios', currentUser.uid, 'suscripciones');
-      await addDoc(subsRef, {
+      await subscriptionRepository.create(currentUser.uid, encryptionKey, {
         name: newSubName.trim(),
         cost: costNum,
         dueDate: newSubDueDate,
         account: newSubAccount.trim() || 'Sin especificar',
         status: newSubStatus,
         usage: newSubUsage || 'Sí',
-        priceIncreaseNote: newSubPriceIncrease.trim() || '',
-        fechaCreacion: new Date().toISOString()
+        priceIncreaseNote: newSubPriceIncrease.trim() || ''
       });
       toast.success('Suscripción registrada con éxito.');
       setNewSubName('');
@@ -3025,8 +2992,7 @@ export default function App() {
 
     setEditingSubLoading(true);
     try {
-      const docRef = doc(db, 'usuarios', currentUser.uid, 'suscripciones', subId);
-      await updateDoc(docRef, {
+      await subscriptionRepository.update(currentUser.uid, encryptionKey, subId, {
         cost: costNum,
         dueDate: editingSubDueDate,
         status: editingSubStatus
@@ -3047,8 +3013,7 @@ export default function App() {
     if (!currentUser) return;
     if (!confirm('¿Estás seguro de que deseas eliminar esta suscripción?')) return;
     try {
-      const docRef = doc(db, 'usuarios', currentUser.uid, 'suscripciones', subId);
-      await deleteDoc(docRef);
+      await subscriptionRepository.remove(currentUser.uid, subId);
       toast.success('Suscripción eliminada con éxito.');
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `usuarios/${currentUser.uid}/suscripciones/${subId}`);
@@ -4417,8 +4382,7 @@ export default function App() {
                                         type="button"
                                         onClick={async () => {
                                           try {
-                                            const docRef = doc(db, 'usuarios', currentUser.uid, 'suscripciones', sub.id);
-                                            await updateDoc(docRef, { usage: opt });
+                                            await subscriptionRepository.update(currentUser.uid, encryptionKey, sub.id, { usage: opt });
                                           } catch (err) {
                                             console.error("Error al actualizar uso:", err);
                                           }
@@ -4456,8 +4420,7 @@ export default function App() {
                                         onClick={async () => {
                                           const nextStatus = sub.status === 'active' ? 'paused' : 'active';
                                           try {
-                                            const docRef = doc(db, 'usuarios', currentUser.uid, 'suscripciones', sub.id);
-                                            await updateDoc(docRef, { status: nextStatus });
+                                            await subscriptionRepository.update(currentUser.uid, encryptionKey, sub.id, { status: nextStatus });
                                           } catch (error) {
                                             console.error("Error al pausar/activar suscripción:", error);
                                           }
