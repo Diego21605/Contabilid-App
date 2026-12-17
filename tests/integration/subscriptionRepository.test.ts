@@ -8,7 +8,7 @@ import { deriveKeyFromGoogleUid } from '../../src/security';
 
 const host = process.env.FIRESTORE_EMULATOR_HOST;
 const authHost = process.env.FIREBASE_AUTH_EMULATOR_HOST;
-if (!host || !authHost || !/^(127\\.0\\.1|localhost):\\d+$/.test(host) || !/^(127\\.0\\.1|localhost):\\d+$/.test(authHost)) {
+if (!host || !authHost || !/^(127\.0\.0\.1|localhost):\d+$/.test(host) || !/^(127\\.0\\.1|localhost):\\d+$/.test(authHost)) {
   throw new Error('Solo emuladores locales.');
 }
 
