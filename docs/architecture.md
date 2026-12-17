@@ -23,7 +23,7 @@ No se deben agregar reglas financieras directamente en componentes cuando ya exi
 - `firestore.rules`: control de acceso a las rutas de Firestore.
 - `tests/`: pruebas unitarias y pruebas de integración con emuladores.
 
-El repositorio aún contiene dependencias de Angular junto a React. React/Vite es el punto de entrada observado; la decisión final de framework y la limpieza de dependencias están pendientes en TECH-002.
+React 19, TypeScript y Vite conforman el único frontend. `index.html` carga `src/main.tsx`, y `vite.config.ts` registra el plugin de React. El scaffold Angular no tenía punto de entrada ni referencias desde la aplicación activa; TECH-002 lo retiró junto con sus dependencias y el código de ejemplo que no se usaba.
 
 ## Firebase y acceso
 
@@ -47,4 +47,4 @@ GitHub Actions ejecuta en pull requests y pushes a `dev`:
 4. Pruebas unitarias con `npm test`
 5. Integración Auth/Firestore con Firebase Emulator
 
-El workflow tiene permiso de lectura del repositorio y no realiza despliegues. La existencia de checks no garantiza que GitHub los exija antes de fusionar; eso depende de la configuración de protección de la rama.
+El workflow tiene permiso de lectura del repositorio y no realiza despliegues. `package-lock.json` es el lockfile del gestor usado por el proyecto; no se mantiene un segundo lockfile. La existencia de checks no garantiza que GitHub los exija antes de fusionar; eso depende de la configuración de protección de la rama.
