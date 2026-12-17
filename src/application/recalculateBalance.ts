@@ -82,7 +82,7 @@ export async function migrateTrackedOpeningMovements(db: Firestore, uid: string,
           (verified.type !== 'opening' && verified.type !== expectedType)) throw new Error('La apertura cambió durante la migración; requiere conciliación manual.');
       if (current.tipo === 'apertura' && current.type === 'opening' && current.movementKind === 'opening') return false;
       if (signature(currentSnap.data()!) !== signature(movementSnap.data()!)) throw new Error('La apertura cambió durante la migración; vuelve a intentarlo.');
-      tx.set(movementRef, await encryptDoc(canonicalizeMovement({ ...current, tipo: 'apertura', type: 'opening', movementKind: 'opening', openingBalance: opening.balance / 100, isOpening: true }, key));
+      tx.set(movementRef, await encryptDoc(canonicalizeMovement({ ...current, tipo: 'apertura', type: 'opening', movementKind: 'opening', openingBalance: opening.balance / 100, isOpening: true }), key));
       return true;
     });
     if (changed) migrated++;
